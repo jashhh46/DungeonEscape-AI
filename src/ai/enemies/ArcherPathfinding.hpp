@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../navigation/AStarPathfinder.hpp"
+#include "ArcherDecision.hpp"
 #include "../behaviour_tree/EnemyContext.hpp"
 #include "SkeletonPathfinding.hpp"
 #include "../navigation/GridCollision.hpp"
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <vector>
 
 namespace ai
@@ -28,6 +30,59 @@ namespace ai
         bool pathFailed = false;
         float stuckTime = 0.f;
     };
+
+    // Find a reachable firing tile for the one-time low-health teleport.
+    template <typename Grid, typename IsCellWalkable, typename HasLineOfSight,
+              typename OnAStarSearch = IgnoreAStarObserver>
+    std::optional<GridCell> findArcherShootingCell(const sf::Vector2f& archerPosition,
+        const sf::Vector2f& playerPosition, const Grid& grid, float tileSize,
+        IsCellWalkable isCellWalkable, HasLineOfSight hasLineOfSight,
+        OnAStarSearch onAStarSearch = {})
+    {
+        if (grid.empty() || grid[0].empty())
+            return std::nullopt;
+
+        const int rows = static_cast<int>(grid.size());
+        const int columns = static_cast<int>(grid[0].size());
+        GridCell startCell;
+        if (!worldToGridCell(archerPosition, tileSize, columns, rows, startCell))
+            return std::nullopt;
+
+        float bestScore = std::numeric_limits<float>::max();
+        std::optional<GridCell> bestCell;
+        for (int row = 0; row < rows; ++row)
+        {
+            for (int column = 0; column < columns; ++column)
+            {
+                const GridCell candidate{ column, row };
+                if (candidate == startCell || !isCellWalkable(candidate))
+                    continue;
+
+                const sf::Vector2f destination = gridCellWaypoint(
+                    candidate, tileSize, archerNavigationGroundOffset);
+                const sf::Vector2f offset = destination - playerPosition;
+                const float distance = std::sqrt(offset.x * offset.x + offset.y * offset.y);
+                if (distance < archerRetreatRange ||
+                    distance > archerPreferredAttackRange ||
+                    !hasLineOfSight(destination, playerPosition))
+                    continue;
+
+                const auto path = findAStarPathMeasured(startCell, candidate, grid,
+                    isCellWalkable, onAStarSearch);
+                if (path.empty())
+                    continue;
+
+                const float score = std::abs(distance - archerDesiredDistance) +
+                    static_cast<float>(path.size()) * 0.01f;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    bestCell = candidate;
+                }
+            }
+        }
+        return bestCell;
+    }
 
     template <typename Grid, typename IsCellWalkable, typename CanOccupy,
               typename HasLineOfSight, typename OnAStarSearch = IgnoreAStarObserver>

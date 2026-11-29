@@ -315,6 +315,26 @@ namespace
             return ai::hasClearLineOfSight(from, to, canOccupy, 12.f);
         };
 
+        const sf::Vector2f teleportStart = ai::gridCellWaypoint({ 2, 3 }, tileSize,
+            ai::archerNavigationGroundOffset);
+        const sf::Vector2f teleportPlayer = ai::gridCellWaypoint({ 5, 3 }, tileSize,
+            ai::archerNavigationGroundOffset);
+        const auto shootingCell = ai::findArcherShootingCell(teleportStart,
+            teleportPlayer, grid, tileSize, cellWalkable, hasLineOfSight);
+        expect(shootingCell.has_value() && *shootingCell != ai::GridCell{ 2, 3 },
+               "Archer desperation finds a different reachable firing tile");
+        if (shootingCell)
+        {
+            const sf::Vector2f shootingPosition = ai::gridCellWaypoint(*shootingCell,
+                tileSize, ai::archerNavigationGroundOffset);
+            const sf::Vector2f offset = shootingPosition - teleportPlayer;
+            const float distance = std::sqrt(offset.x * offset.x + offset.y * offset.y);
+            expect(distance >= ai::archerRetreatRange &&
+                   distance <= ai::archerPreferredAttackRange &&
+                   hasLineOfSight(shootingPosition, teleportPlayer),
+                   "Archer desperation destination has a valid range and clear shot");
+        }
+
         ai::EnemyContext retreat{};
         retreat.currentAction = ai::EnemyContext::Action::Retreat;
         retreat.enemyPosition = ai::gridCellWaypoint({ 4, 3 }, tileSize,
@@ -441,6 +461,17 @@ namespace
 
     void testArcherCombat()
     {
+        ai::ArcherDesperationState desperation;
+        expect(!ai::activateArcherDesperation(desperation, 30) && !desperation.active,
+               "Archer desperation does not activate at exactly 30 HP");
+        expect(ai::activateArcherDesperation(desperation, 29) && desperation.active,
+               "Archer desperation activates below 30 HP");
+        expect(!ai::activateArcherDesperation(desperation, 20),
+               "Archer desperation activates only once per life");
+        desperation = {};
+        expect(!desperation.active && !desperation.teleported,
+               "Resetting Archer desperation state restores the next life");
+
         ai::ArcherAttackState attack;
         ai::ArcherAttackUpdate start = ai::updateArcherAttack(attack, true, 0.125f);
         const ai::ArcherAttackUpdate release = ai::updateArcherAttack(attack, true, 0.125f);
@@ -457,6 +488,13 @@ namespace
         const ai::ArcherAttackUpdate ready = ai::updateArcherAttack(cooldown, true, 0.05f);
         expect(!waiting.animationActive && ready.animationActive,
                "Archer waits for the 1.5-second attack cooldown before firing again");
+
+        ai::ArcherAttackState fasterAttack;
+        ai::updateArcherAttack(fasterAttack, true, 0.f,
+            ai::archerDesperationAttackRateMultiplier);
+        expect(std::abs(fasterAttack.cooldownRemaining -
+                   ai::archerAttackCooldown / 1.3f) < 0.001f,
+               "Archer desperation permanently shortens cooldown by increasing attack rate 30 percent");
 
         ai::ArcherProjectile arrow = ai::makeArcherProjectile({ 10.f, 20.f }, { 210.f, 20.f });
         std::vector<ai::ArcherProjectile> traveling{ arrow };

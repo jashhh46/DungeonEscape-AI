@@ -12,6 +12,8 @@ namespace ai
 {
     inline constexpr float archerArrowSpeed = 400.f;
     inline constexpr float archerAttackCooldown = 1.5f;
+    inline constexpr float archerDesperationAttackRateMultiplier = 1.3f;
+    inline constexpr int archerDesperationHealthThreshold = 30;
     inline constexpr float archerAttackFramesPerSecond = 8.f;
     inline constexpr int archerAttackFrameCount = 4;
     inline constexpr int archerArrowReleaseFrame = 2;
@@ -27,6 +29,21 @@ namespace ai
         int frame = 0;
     };
 
+    struct ArcherDesperationState
+    {
+        bool active = false;
+        bool teleported = false;
+    };
+
+    inline bool activateArcherDesperation(ArcherDesperationState& state,
+        int currentHealth)
+    {
+        if (state.active || currentHealth >= archerDesperationHealthThreshold)
+            return false;
+        state.active = true;
+        return true;
+    }
+
     struct ArcherAttackUpdate
     {
         bool animationActive = false;
@@ -35,7 +52,7 @@ namespace ai
     };
 
     inline ArcherAttackUpdate updateArcherAttack(ArcherAttackState& state,
-        bool attackSelected, float deltaTime)
+        bool attackSelected, float deltaTime, float attackRateMultiplier = 1.f)
     {
         if (deltaTime > 0.f)
             state.cooldownRemaining = std::max(0.f, state.cooldownRemaining - deltaTime);
@@ -54,7 +71,8 @@ namespace ai
             state.animationActive = true;
             state.animationTime = 0.f;
             state.projectileReleased = false;
-            state.cooldownRemaining = archerAttackCooldown;
+            const float safeMultiplier = std::max(1.f, attackRateMultiplier);
+            state.cooldownRemaining = archerAttackCooldown / safeMultiplier;
         }
         if (!state.animationActive)
             return {};

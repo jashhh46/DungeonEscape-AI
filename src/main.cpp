@@ -593,6 +593,7 @@ int main()
 	ai::buildArcherBehaviourTree(archerTree);
 	ai::ArcherPathState archerPathState;
 	ai::ArcherAttackState archerAttackState;
+	ai::ArcherDesperationState archerDesperationState;
 	std::vector<ai::ArcherProjectile> archerProjectiles;
 	sf::RectangleShape arrowVisual({ 24.f, 4.f });
 	arrowVisual.setOrigin({ 12.f, 2.f });
@@ -787,6 +788,7 @@ int main()
 		ai::buildArcherBehaviourTree(archerTree);
 		archerPathState = {};
 		archerAttackState = {};
+		archerDesperationState = {};
 		archerProjectiles.clear();
 		archerAnimationTime = 0.f;
 		archerFacingRow = 0;
@@ -1030,6 +1032,35 @@ int main()
 		archerContext.hasLineOfSight = ai::hasClearLineOfSight(
 			archerContext.enemyPosition, archerContext.playerPosition, archerRayCanOccupy, 12.f);
 		ai::updateArcherVisibility(archerContext);
+		if (playerHealth.current > 0 && !enemyHealth[1].isDefeated() &&
+			ai::activateArcherDesperation(archerDesperationState, enemyHealth[1].current))
+		{
+			const auto destination = ai::findArcherShootingCell(
+				archerContext.enemyPosition, archerContext.playerPosition, dungeon,
+				static_cast<float>(tileSize), archerCellWalkable,
+				[&](const sf::Vector2f& from, const sf::Vector2f& to)
+				{
+					return ai::hasClearLineOfSight(from, to, archerRayCanOccupy, 12.f);
+				},
+				[&](bool success, std::uint64_t durationMicroseconds)
+				{
+					evaluationLogger.recordAStar(evaluationTimeSeconds, "Goblin Archer",
+						success, durationMicroseconds);
+				});
+			archerDesperationState.teleported = true;
+			if (destination)
+			{
+				archerContext.enemyPosition = ai::gridCellWaypoint(*destination,
+					static_cast<float>(tileSize), ai::archerNavigationGroundOffset);
+				archerPathState = {};
+				std::cout << "Goblin Archer entered desperation mode and repositioned.\n";
+			}
+			else
+				std::cout << "Goblin Archer entered desperation mode; no clear shooting destination was available.\n";
+			archerContext.hasLineOfSight = ai::hasClearLineOfSight(
+				archerContext.enemyPosition, archerContext.playerPosition, archerRayCanOccupy, 12.f);
+			ai::updateArcherVisibility(archerContext);
+		}
 		const ai::EnemyContext::Action previousArcherAction = archerContext.currentAction;
 		if (playerHealth.current > 0 && !enemyHealth[1].isDefeated())
 		{
@@ -1144,7 +1175,8 @@ int main()
 			archerAttackState,
 			!enemyHealth[1].isDefeated() &&
 			archerContext.currentAction == ai::EnemyContext::Action::RangedAttack,
-			deltaTime);
+			deltaTime, archerDesperationState.active
+				? ai::archerDesperationAttackRateMultiplier : 1.f);
 		if (archerAttackUpdate.releaseProjectile)
 		{
 			const sf::Vector2f toPlayer = archerContext.playerPosition - archerContext.enemyPosition;
