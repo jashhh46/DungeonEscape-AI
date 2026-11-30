@@ -16,9 +16,11 @@ namespace ai
         return std::sqrt(difference.x * difference.x + difference.y * difference.y);
     }
 
-    inline void updateOgreVisibility(EnemyContext& context)
+    inline void updateOgreVisibility(EnemyContext& context,
+        bool pursueRegardlessOfDistance = false)
     {
-        context.playerVisible = ogreDistance(context) <= context.detectionRange;
+        context.playerVisible = pursueRegardlessOfDistance ||
+            ogreDistance(context) <= context.detectionRange;
     }
 
     inline void buildOgreBehaviourTree(BehaviourTree& tree)
@@ -53,6 +55,17 @@ namespace ai
             }));
         attackCycleSequence->addChild(std::move(attackPhase));
         root->addChild(std::move(attackCycleSequence));
+
+        auto summonSequence = std::make_unique<Sequence>();
+        summonSequence->addChild(std::make_unique<ConditionNode>(
+            [](EnemyContext& context) { return context.summonAvailable; }));
+        summonSequence->addChild(std::make_unique<ActionNode>(
+            [](EnemyContext& context, float)
+            {
+                context.currentAction = EnemyContext::Action::Summon;
+                return NodeStatus::Running;
+            }));
+        root->addChild(std::move(summonSequence));
 
         auto heavyAttackSequence = std::make_unique<Sequence>();
         heavyAttackSequence->addChild(std::make_unique<ConditionNode>(

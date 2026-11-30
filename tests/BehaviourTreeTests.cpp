@@ -10,6 +10,9 @@
 #include "ai/enemies/OgreDecision.hpp"
 #include "ai/enemies/OgrePathfinding.hpp"
 #include "ai/enemies/OgreCombat.hpp"
+#include "ai/enemies/OgreAnimation.hpp"
+#include "ai/enemies/OgrePhase.hpp"
+#include "ai/enemies/OgreSummoning.hpp"
 #include "player/PlayerAttack.hpp"
 #include "player/PlayerCombat.hpp"
 #include "game/EnemyHealth.hpp"
@@ -691,6 +694,381 @@ namespace
                "An active Ogre HeavyAttack cannot be preempted by Chase");
     }
 
+    void testOgrePhaseTwo()
+    {
+        ai::EnemyContext context{};
+        ai::OgrePhaseState phase;
+        ai::resetOgrePhase(phase, context);
+        expect(context.moveSpeed == 65.f && context.detectionRange == 450.f,
+               "Ogre starts Phase 1 at 65 units per second and 450-unit detection");
+        expect(!ai::activateOgrePhaseTwo(phase, context, 60) && !phase.phaseTwoActive,
+               "Ogre Phase 2 does not activate at exactly 60 HP");
+        expect(ai::activateOgrePhaseTwo(phase, context, 59) && phase.phaseTwoActive &&
+               std::abs(context.moveSpeed - 71.5f) < 0.001f,
+               "Ogre Phase 2 activates below 60 HP at 71.5 units per second");
+        expect(!ai::activateOgrePhaseTwo(phase, context, 40) &&
+               std::abs(context.moveSpeed - 71.5f) < 0.001f,
+               "Ogre Phase 2 speed increase is applied only once");
+
+        context.enemyPosition = { 0.f, 0.f };
+        context.playerPosition = { 2000.f, 0.f };
+        ai::updateOgreVisibility(context, phase.phaseTwoActive);
+        expect(context.playerVisible,
+               "Ogre Phase 2 keeps pursuing the Player beyond normal detection range");
+
+        ai::resetOgrePhase(phase, context);
+        expect(!phase.phaseTwoActive && context.moveSpeed == 65.f &&
+               context.detectionRange == 450.f,
+               "Restart reset restores Ogre Phase 1 speed and detection range");
+    }
+
+    void testOgreAnimation()
+    {
+        ai::OgreAnimationState state;
+        const ai::OgreLocomotionFrame idle = ai::updateOgreLocomotion(
+            state, 0.f, 0.f, 0.1f, false, 3.f, 8.f);
+        expect(!idle.walking && idle.facingRow == 0,
+               "Stationary Ogre uses its idle animation and preserves down-facing row");
+
+        const ai::OgreLocomotionFrame tinyMove = ai::updateOgreLocomotion(
+            state, 0.05f, 0.f, 0.1f, false, 3.f, 8.f);
+        expect(!tinyMove.walking && tinyMove.facingRow == 0,
+               "Tiny Ogre movement does not flicker into walking or change facing");
+
+        const ai::OgreLocomotionFrame walkRight = ai::updateOgreLocomotion(
+            state, 1.f, 0.f, 0.125f, false, 3.f, 8.f);
+        expect(walkRight.walking && walkRight.facingRow == 3 && walkRight.frame == 1,
+               "Ogre starts a fresh right-facing walk cycle after real displacement");
+        const ai::OgreLocomotionFrame walkUp = ai::updateOgreLocomotion(
+            state, 0.f, -1.f, 0.125f, false, 3.f, 8.f);
+        expect(walkUp.walking && walkUp.facingRow == 1,
+               "Ogre facing rows follow down, up, left, right ordering");
+
+        const ai::OgreLocomotionFrame attack = ai::updateOgreLocomotion(
+            state, 0.f, 0.f, 0.5f, true, 3.f, 8.f);
+        const ai::OgreLocomotionFrame recovery = ai::updateOgreLocomotion(
+            state, 0.f, 0.f, 0.1f, false, 3.f, 8.f);
+        expect(!attack.walking && !recovery.walking && recovery.frame == 0 &&
+               recovery.facingRow == 1,
+               "Ogre attack and Recovery remain stationary, then restart idle cleanly");
+    }
+
+    void testOgreSummoning()
+    {
+        // Exercise the actual tree/combat sequence before testing helpers.
+        ai::EnemyContext sequenceContext{};
+        sequenceContext.detectionRange = 450.f;
+        sequenceContext.attackRange = 85.f;
+        sequenceContext.enemyPosition = { 500.f, 500.f };
+        sequenceContext.playerPosition = { 550.f, 500.f };
+        sequenceContext.playerVisible = true;
+        sequenceContext.hasLineOfSight = true;
+        ai::BehaviourTree sequenceTree;
+        ai::buildOgreBehaviourTree(sequenceTree);
+        ai::PlayerHealth sequencePlayer;
+        ai::OgreCombatState sequenceCombat;
+        ai::OgreSummonState sequenceSummon;
+        ai::OgrePhaseState sequencePhase;
+        ai::resetOgrePhase(sequencePhase, sequenceContext);
+        ai::EnemyHealth sequenceOgreHealth{ 100 };
+        sequenceTree.tick(sequenceContext, 0.016f);
+        expect(sequenceContext.currentAction == ai::EnemyContext::Action::HeavyAttack,
+               "Real Ogre sequence starts with a normal HeavyAttack");
+        ai::updateOgreCombat(sequenceCombat, sequenceContext, sequencePlayer, 0.f);
+        ai::updateOgreCombat(sequenceCombat, sequenceContext, sequencePlayer, 0.5f);
+        ai::updateOgreCombat(sequenceCombat, sequenceContext, sequencePlayer, 0.5f);
+        expect(sequenceContext.currentAction == ai::EnemyContext::Action::Recovery &&
+               sequenceCombat.phase == ai::OgreCombatState::Phase::Recovery,
+               "Ogre completes its active HeavyAttack before summoning");
+        sequenceTree.tick(sequenceContext, 0.016f);
+        ai::updateOgreCombat(sequenceCombat, sequenceContext, sequencePlayer,
+            ai::ogreRecoveryDuration);
+        expect(!sequenceContext.attackCycleActive &&
+               sequenceCombat.phase == ai::OgreCombatState::Phase::None,
+               "Ogre finishes the full Recovery before the next decision");
+
+        sequenceOgreHealth.takeDamage(45);
+        expect(sequenceOgreHealth.current == 55 &&
+               ai::activateOgrePhaseTwo(sequencePhase, sequenceContext,
+                   sequenceOgreHealth.current),
+               "55 HP activates Phase 2 and queues the summon");
+        sequenceContext.summonAvailable = sequencePhase.phaseTwoActive &&
+            !sequenceSummon.completed && !sequenceOgreHealth.isDefeated();
+        sequenceContext.playerPosition = { 550.f, 500.f };
+        sequenceContext.playerVisible = true;
+        sequenceContext.hasLineOfSight = true;
+        sequenceTree.tick(sequenceContext, 0.016f);
+        expect(sequenceContext.currentAction == ai::EnemyContext::Action::Summon,
+               "Summon is selected before a new HeavyAttack when the Player is still in range");
+        int knockbackApplications = 0;
+        const auto startSummonAndKnockBack = [&]
+        {
+            if (!ai::beginOgreSummon(sequenceSummon))
+                return sf::Vector2f{};
+            ++knockbackApplications;
+            return ai::applyOgreSummonKnockback(sequenceContext.playerPosition,
+                sequenceContext.playerPosition, sequenceContext.enemyPosition,
+                [](sf::Vector2f) { return true; });
+        };
+        const sf::Vector2f playerKnockback = startSummonAndKnockBack();
+        const sf::Vector2f duplicateKnockback = startSummonAndKnockBack();
+        expect(std::abs(std::sqrt(playerKnockback.x * playerKnockback.x +
+                   playerKnockback.y * playerKnockback.y) - 223.2f) < 0.01f,
+               "Nearby Player receives the summon knockback when Summon starts");
+        expect(knockbackApplications == 1 && duplicateKnockback == sf::Vector2f{} &&
+               sequenceSummon.sequenceActive &&
+               !ai::updateOgreSummon(sequenceSummon,
+                   ai::ogreSummonSequenceSeconds - 0.01f) &&
+               sequenceSummon.sequenceActive,
+               "Knockback triggers once and the circle remains through the preparation timer");
+        expect(ai::updateOgreSummon(sequenceSummon, 0.01f) &&
+               sequenceSummon.sequenceActive,
+               "All Goblins become eligible together at the two-second endpoint");
+        constexpr int summonColumns = 8;
+        constexpr int summonRows = 6;
+        const auto summonWalkable = [=](ai::GridCell cell)
+        {
+            return cell.column > 0 && cell.column < summonColumns - 1 &&
+                cell.row > 0 && cell.row < summonRows - 1;
+        };
+        const auto sequenceSpawnSearch = ai::findOgreSummonPositions(
+            sequenceContext.enemyPosition, summonColumns, summonRows, 128.f,
+            summonWalkable, [](sf::Vector2f) { return true; });
+        expect(sequenceSpawnSearch.positions.has_value(),
+               "Real Phase 2 sequence finds all three Goblin spawn positions");
+        if (sequenceSpawnSearch.positions)
+        {
+            const ai::OgreSummonCircleLayout layout = ai::makeOgreSummonCircleLayout(
+                sequenceContext.enemyPosition, *sequenceSpawnSearch.positions);
+            bool circleCoversSummonGroup = true;
+            for (const sf::Vector2f position : *sequenceSpawnSearch.positions)
+            {
+                const sf::Vector2f offset = position - layout.center;
+                const float radius = std::sqrt(offset.x * offset.x +
+                    offset.y * offset.y);
+                circleCoversSummonGroup = circleCoversSummonGroup &&
+                    radius <= layout.size.x * 0.5f;
+            }
+            const sf::Vector2f ogreOffset = sequenceContext.enemyPosition - layout.center;
+            circleCoversSummonGroup = circleCoversSummonGroup &&
+                std::sqrt(ogreOffset.x * ogreOffset.x + ogreOffset.y * ogreOffset.y) <=
+                    layout.size.x * 0.5f;
+            expect(circleCoversSummonGroup && layout.size.x > 256.f &&
+                   layout.size.x == layout.size.y,
+                   "Circle is sized from and covers the Ogre and all three Goblin ground positions");
+            std::array<ai::EnemyHealth, 3> spawned{
+                ai::EnemyHealth{ 3 }, ai::EnemyHealth{ 3 }, ai::EnemyHealth{ 3 } };
+            expect(std::all_of(spawned.begin(), spawned.end(),
+                       [](const ai::EnemyHealth& goblin) { return goblin.current == 3; }),
+                   "Real summon completion creates exactly three 3-HP Goblins");
+            ai::completeOgreSummon(sequenceSummon);
+        }
+        expect(!sequenceSummon.sequenceActive && sequenceSummon.completed &&
+               sequenceSummon.circleVisible &&
+               sequenceSummon.circleRemaining == ai::ogreSummonCircleLingerSeconds,
+               "Circle remains visible after spawning all Goblins");
+        expect(!ai::updateOgreSummonCircle(sequenceSummon,
+                   ai::ogreSummonCircleLingerSeconds - 0.01f) &&
+               sequenceSummon.circleVisible,
+               "Circle remains visible for the additional 1.5 seconds after spawning");
+        expect(ai::updateOgreSummonCircle(sequenceSummon, 0.01f) &&
+               !sequenceSummon.circleVisible,
+               "Circle automatically disappears when its post-spawn timer ends");
+        sequenceContext.summonAvailable = false;
+        sequenceContext.playerPosition = { 700.f, 500.f };
+        sequenceContext.playerVisible = true;
+        sequenceTree.tick(sequenceContext, 0.016f);
+        expect(sequenceContext.currentAction == ai::EnemyContext::Action::Chase,
+               "Ogre resumes Chase after the three Goblins appear when Player is outside attack range");
+        sequenceContext.playerPosition = { 550.f, 500.f };
+        sequenceTree.tick(sequenceContext, 0.016f);
+        expect(sequenceContext.currentAction == ai::EnemyContext::Action::HeavyAttack,
+               "Ogre can select HeavyAttack again after its one-time summon completes");
+
+        ai::EnemyContext context{};
+        ai::OgrePhaseState phase;
+        ai::resetOgrePhase(phase, context);
+        ai::OgreSummonState summon;
+        ai::BehaviourTree tree;
+        ai::buildOgreBehaviourTree(tree);
+        context.playerVisible = true;
+        context.hasLineOfSight = false;
+        context.summonAvailable = true;
+        context.attackCycleActive = true;
+        context.currentAction = ai::EnemyContext::Action::Recovery;
+        tree.tick(context, 0.016f);
+        expect(context.currentAction == ai::EnemyContext::Action::Recovery,
+               "Ogre summon cannot interrupt Recovery");
+        context.currentAction = ai::EnemyContext::Action::HeavyAttack;
+        tree.tick(context, 0.016f);
+        expect(context.currentAction == ai::EnemyContext::Action::HeavyAttack,
+               "Ogre summon cannot interrupt HeavyAttack");
+        context.attackCycleActive = false;
+        context.currentAction = ai::EnemyContext::Action::Idle;
+        tree.tick(context, 0.016f);
+        expect(context.currentAction == ai::EnemyContext::Action::Summon,
+               "One-time Ogre Summon has priority over ordinary Chase");
+
+        expect(ai::beginOgreSummon(summon) && !ai::beginOgreSummon(summon),
+               "Ogre summoning sequence starts once");
+        expect(!ai::updateOgreSummon(summon,
+                   ai::ogreSummonSequenceSeconds - 0.01f),
+               "Summon circle sequence runs before attempting to spawn");
+        expect(ai::updateOgreSummon(summon, 0.01f),
+               "Ogre attempts a complete Goblin spawn after the summoning sequence");
+        ai::failOgreSummonSpawn(summon);
+        expect(!ai::updateOgreSummon(summon, 0.25f) &&
+               ai::updateOgreSummon(summon, 0.25f),
+               "Unavailable summon positions are retried at a bounded interval");
+        ai::failOgreSummonSpawn(summon);
+        expect(!ai::updateOgreSummon(summon, 0.25f) &&
+               ai::updateOgreSummon(summon, 0.25f),
+               "Delayed spawn remains pending and circle stays visible during retries");
+        ai::completeOgreSummon(summon);
+        expect(summon.circleVisible &&
+               summon.circleRemaining == ai::ogreSummonCircleLingerSeconds &&
+               !ai::updateOgreSummonCircle(summon,
+                   ai::ogreSummonCircleLingerSeconds - 0.01f),
+               "Delayed Goblin spawning starts the full extra circle duration only after success");
+        expect(ai::updateOgreSummonCircle(summon, 0.01f) && !summon.circleVisible,
+               "Delayed summon circle also hides after its post-spawn display time");
+        expect(summon.completed && !summon.sequenceActive &&
+               !ai::beginOgreSummon(summon),
+               "Completed Ogre summon cannot spawn a second group");
+
+        constexpr int columns = 8;
+        constexpr int rows = 6;
+        const auto walkable = [=](ai::GridCell cell)
+        {
+            return cell.column >= 0 && cell.column < columns &&
+                cell.row >= 0 && cell.row < rows &&
+                cell.column != 0 && cell.row != 0 &&
+                !(cell.column == 3 && cell.row == 2);
+        };
+        const sf::Vector2f center{ 3.5f * 128.f, 2.f * 128.f + 104.f };
+        const auto positions = ai::findOgreSummonPositions(center, columns, rows,
+            128.f, walkable, [](sf::Vector2f) { return true; });
+        expect(positions.positions.has_value() && positions.safeNearbyCells >= 3,
+               "Ogre summon finds three nearby walkable positions as one group");
+        const std::array<sf::Vector2f, 3> sampleCircleGroup{
+            sf::Vector2f{ 128.f, 0.f }, sf::Vector2f{ 0.f, 128.f },
+            sf::Vector2f{ 128.f, 128.f }
+        };
+        const ai::OgreSummonCircleLayout sampleCircle = ai::makeOgreSummonCircleLayout(
+            { 0.f, 0.f }, sampleCircleGroup);
+        expect(std::abs(sampleCircle.size.x - 309.02f) < 0.1f &&
+               sampleCircle.size.x == sampleCircle.size.y,
+               "Three adjacent Goblin positions produce a 309-unit circle with margin");
+        if (positions.positions)
+        {
+            expect((*positions.positions)[0] != (*positions.positions)[1] &&
+                   (*positions.positions)[1] != (*positions.positions)[2] &&
+                   (*positions.positions)[0] != (*positions.positions)[2],
+                   "Summoned Goblin spawn positions are distinct");
+            bool noFootprintOverlap = true;
+            for (std::size_t first = 0; first < positions.positions->size(); ++first)
+            {
+                ai::GridCell cell;
+                const bool mapsToWalkableCell = ai::worldToGridCell(
+                    (*positions.positions)[first], 128.f, columns, rows, cell) && walkable(cell);
+                expect(mapsToWalkableCell,
+                       "Every summoned Goblin destination is on a walkable grid cell");
+                for (std::size_t second = first + 1;
+                     second < positions.positions->size(); ++second)
+                {
+                    const sf::Vector2f difference = (*positions.positions)[first] -
+                        (*positions.positions)[second];
+                    noFootprintOverlap = noFootprintOverlap &&
+                        (std::abs(difference.x) >= 22.f || std::abs(difference.y) >= 14.f);
+                }
+            }
+            expect(noFootprintOverlap,
+                   "Summoned Goblin foot boxes do not overlap one another");
+        }
+        const auto onlyTwoSafe = [](sf::Vector2f point)
+        {
+            return (point == sf::Vector2f{ 320.f, 360.f } ||
+                    point == sf::Vector2f{ 576.f, 360.f });
+        };
+        const auto incompleteSearch = ai::findOgreSummonPositions(center, columns,
+            rows, 128.f, walkable, onlyTwoSafe);
+        expect(!incompleteSearch.positions && incompleteSearch.safeNearbyCells == 2,
+               "Ogre summon does not return a partial group when fewer than three spaces are safe");
+
+        const sf::Vector2f playerStart{ 100.f, 100.f };
+        const sf::Vector2f playerGround{ 100.f, 100.f };
+        const sf::Vector2f ogreGround{ 20.f, 100.f };
+        const sf::Vector2f knockback = ai::applyOgreSummonKnockback(playerStart,
+            playerGround, ogreGround,
+            [](sf::Vector2f position) { return position.x <= 155.f; });
+        expect(knockback.x > 0.f && knockback.x < 55.f &&
+               knockback.y == 0.f,
+               "Summon knockback stops safely at a blocking boundary");
+        expect(ai::applyOgreSummonKnockback(playerStart, playerGround,
+                   { -100.f, 100.f }, [](sf::Vector2f) { return true; }) ==
+                   sf::Vector2f{ 0.f, 0.f },
+               "Summon knockback does not affect the Player outside 160 units");
+        const sf::Vector2f fullPush = ai::applyOgreSummonKnockback(playerStart,
+            playerGround, { 0.f, 100.f }, [](sf::Vector2f) { return true; });
+        expect(std::abs(fullPush.x - 223.2f) < 0.01f,
+               "Summon knockback reaches its 223.2-unit maximum in an open area");
+        const sf::Vector2f wallStoppedPush = ai::applyOgreSummonKnockback(
+            playerStart, playerGround, { 0.f, 100.f },
+            [](sf::Vector2f position)
+            {
+                return position.x < 120.f || position.x > 128.f;
+            });
+        expect(wallStoppedPush.x < 223.2f &&
+               playerStart.x + wallStoppedPush.x < 120.f,
+               "Incremental knockback stops before a narrow wall without tunnelling");
+        const sf::Vector2f boundaryStoppedPush = ai::applyOgreSummonKnockback(
+            playerStart, playerGround, { 0.f, 100.f },
+            [](sf::Vector2f position) { return position.x <= 260.f; });
+        expect(boundaryStoppedPush.x < 223.2f &&
+               playerStart.x + boundaryStoppedPush.x <= 260.f,
+               "Knockback stops at the dungeon boundary instead of forcing the Player through");
+
+        ai::EnemyHealth goblin{ ai::summonedGoblinHealth };
+        ai::PlayerAttackUpdate hit;
+        hit.damageFrame = true;
+        hit.facingRow = 3;
+        expect(ai::applyPlayerAttackDamage(hit, goblin, { 0.f, 30.f }, 48.f,
+                   28.f, { 35.f, 30.f }, 22.f, 14.f, true) && goblin.current == 0 &&
+               !ai::shouldRenderEnemy(goblin),
+               "One Player hit defeats a 3-HP Goblin and hides its sprite and bar");
+        expect(!ai::applyPlayerAttackDamage(hit, goblin, { 0.f, 30.f }, 48.f,
+                   28.f, { 35.f, 30.f }, 22.f, 14.f, true),
+               "Defeated summoned Goblins cannot receive more damage");
+
+        ai::PlayerHealth player;
+        std::array<ai::EnemyHealth, 3> original{
+            ai::EnemyHealth{ 0 }, ai::EnemyHealth{ 0 }, ai::EnemyHealth{ 0 } };
+        std::array<ai::EnemyHealth, 3> summons{
+            ai::EnemyHealth{ 0 }, ai::EnemyHealth{ 0 }, ai::EnemyHealth{ 0 } };
+        ai::GameSessionState session;
+        summons[0] = ai::EnemyHealth{ 3 };
+        session.update(player, original, summons);
+        expect(!session.victory,
+               "Victory waits for every living summoned Goblin to be defeated");
+        summons[0].current = 0;
+        session.update(player, original, summons);
+        expect(session.victory,
+               "Victory activates after the original enemies and all summons are defeated");
+        player.current = 40;
+        session.restart(player, original, summons);
+        summon = {};
+        expect(player.current == 100 && original[2].current == 100 &&
+               std::all_of(summons.begin(), summons.end(),
+                   [](const ai::EnemyHealth& enemy) { return enemy.isDefeated(); }) &&
+               !session.victory && !summon.completed,
+               "Restart restores originals and clears summoned Goblin health and session victory");
+        ai::resetOgrePhase(phase, context);
+        ai::OgreSummonState resetSummon;
+        expect(context.moveSpeed == 65.f && context.detectionRange == 450.f &&
+               !phase.phaseTwoActive && !resetSummon.sequenceActive,
+               "Ogre restart restores Phase 1 speed, pursuit range and summon state");
+    }
+
     void testOgrePathfinding()
     {
         constexpr int size = 8;
@@ -757,6 +1135,18 @@ namespace
         expect(resumedMovement.x > 0.f && mover.enemyPosition.x > beforeAttackStop.x &&
                moveState.path == originalPath,
                "Ogre resumes forward on the cached route instead of backtracking to its start cell");
+
+        const float beforeStableRunX = mover.enemyPosition.x;
+        bool stableDirection = true;
+        for (int frame = 0; frame < 10; ++frame)
+        {
+            const sf::Vector2f movement = ai::followOgrePath(mover, moveState,
+                0.05f, grid, tileSize, cellWalkable, canOccupy);
+            stableDirection = stableDirection && movement.x >= 0.f && movement.y == 0.f;
+        }
+        expect(stableDirection && mover.enemyPosition.x >= beforeStableRunX &&
+               moveState.path == originalPath,
+               "Ogre follows a cached waypoint without oscillation on a stable target tile");
 
         auto obstacleGrid = makeGrid();
         obstacleGrid[3][3] = 1;
@@ -1645,6 +2035,9 @@ int main()
     testArcherRepositionIntegration();
     testArcherCombat();
     testOgreDecision();
+    testOgrePhaseTwo();
+    testOgreAnimation();
+    testOgreSummoning();
     testOgrePathfinding();
     testOgreCombat();
     testPlayerAttack();

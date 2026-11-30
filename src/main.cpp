@@ -12,6 +12,9 @@
 #include "ai/enemies/OgreDecision.hpp"
 #include "ai/enemies/OgrePathfinding.hpp"
 #include "ai/enemies/OgreCombat.hpp"
+#include "ai/enemies/OgreAnimation.hpp"
+#include "ai/enemies/OgrePhase.hpp"
+#include "ai/enemies/OgreSummoning.hpp"
 #include "player/PlayerAttack.hpp"
 #include "game/EnemyHealth.hpp"
 #include "player/PlayerCombat.hpp"
@@ -147,6 +150,13 @@ struct EnemyVisual
 	EnemyVisual() : sprite(texture) {}
 };
 
+constexpr float summonedGoblinColliderWidth = 22.f;
+constexpr float summonedGoblinColliderHeight = 14.f;
+constexpr float summonedGoblinScale = 0.6f;
+constexpr std::array<std::string_view, 3> summonedGoblinRoles{
+	"Melee Goblin A", "Melee Goblin B", "Future Firecaster Goblin"
+};
+
 struct WorldProp
 {
 	sf::Sprite sprite;
@@ -254,7 +264,7 @@ int main()
 	constexpr std::array<EnemySpawn, 3> enemySpawns = {{
 		{ "Skeleton Guard", "Assets/characters/skeleton/skeleton_idle_sheet.png", { 10, 6 }, 0.8f },
 		{ "Goblin Archer", "Assets/characters/archer/archer_idle_sheet.png", { 22, 4 }, 0.8f },
-		{ "Dungeon Ogre", "Assets/characters/orc/orc_idle_sheet.png", { 19, 12 }, 0.9f }
+		{ "Dungeon Ogre", "Assets/characters/orc/orc_idle_sheet.png", { 19, 12 }, 1.05f }
 	}};
 	std::array<EnemyVisual, enemySpawns.size()> enemies;
 	for (std::size_t i = 0; i < enemySpawns.size(); ++i)
@@ -341,6 +351,14 @@ int main()
 		return 1;
 	}
 	ogreAttackTexture.setSmooth(false);
+
+	sf::Texture summonedGoblinTexture;
+	if (!summonedGoblinTexture.loadFromFile("Assets/characters/goblin/goblin_idle_sheet.png"))
+	{
+		std::cerr << "Could not load the summoned Goblin idle spritesheet.\n";
+		return 1;
+	}
+	summonedGoblinTexture.setSmooth(false);
 
 	sf::Texture floorTexture;
 	if (!floorTexture.loadFromFile("Assets/tileset/floor_plain.png"))
@@ -608,6 +626,22 @@ int main()
 	ai::buildOgreBehaviourTree(ogreTree);
 	ai::OgrePathState ogrePathState;
 	ai::OgreCombatState ogreCombatState;
+	ai::OgrePhaseState ogrePhaseState;
+	ai::resetOgrePhase(ogrePhaseState, ogreContext);
+	ai::OgreSummonState ogreSummonState;
+	std::array<ai::EnemyHealth, 3> summonedGoblinHealth{
+		ai::EnemyHealth{ 0 }, ai::EnemyHealth{ 0 }, ai::EnemyHealth{ 0 }
+	};
+	std::array<sf::Vector2f, 3> summonedGoblinGround{};
+	std::vector<sf::Sprite> summonedGoblinSprites;
+	summonedGoblinSprites.reserve(summonedGoblinHealth.size());
+	sf::CircleShape summoningCircle(ai::ogreSummonCircleRadius, 48);
+	summoningCircle.setOrigin({ ai::ogreSummonCircleRadius,
+		ai::ogreSummonCircleRadius });
+	summoningCircle.setFillColor(sf::Color(5, 2, 12, 235));
+	summoningCircle.setOutlineColor(sf::Color(155, 65, 220, 255));
+	summoningCircle.setOutlineThickness(8.f);
+	summoningCircle.setScale({ 1.2f, 1.2f });
 
 	sf::Font uiFont;
 	const bool uiFontLoaded = uiFont.openFromFile("C:/Windows/Fonts/arial.ttf");
@@ -640,6 +674,22 @@ int main()
 			static_cast<float>(tileSize), [](TileType tile) { return isWalkable(tile); }))
 			return false;
 		return propCollisionFree(groundPosition, playerColliderWidth, playerColliderHeight);
+	};
+	const auto summonedGoblinCanOccupy = [&](const sf::Vector2f& groundPosition)
+	{
+		return ai::isFootprintClear(groundPosition, summonedGoblinColliderWidth,
+			summonedGoblinColliderHeight, dungeon, static_cast<float>(tileSize),
+			[](TileType tile) { return isWalkable(tile); }) &&
+			propCollisionFree(groundPosition, summonedGoblinColliderWidth,
+				summonedGoblinColliderHeight);
+	};
+	const auto summonedGoblinCellWalkable = [&](ai::GridCell cell)
+	{
+		const sf::Vector2f ground{
+			(static_cast<float>(cell.column) + 0.5f) * tileSize,
+			static_cast<float>(cell.row * tileSize) + 104.f
+		};
+		return summonedGoblinCanOccupy(ground);
 	};
 	const auto skeletonCanOccupy = [&](const sf::Vector2f& groundPosition)
 	{
@@ -742,13 +792,12 @@ int main()
 	ai::SkeletonPathState skeletonPathState;
 	float archerAnimationTime = 0.f;
 	int archerFacingRow = 0;
-	float ogreAnimationTime = 0.f;
-	int ogreFacingRow = 0;
+	ai::OgreAnimationState ogreAnimationState;
 	const auto resetGameSession = [&]
 	{
 		evaluationLogger.startNewTrial(evaluationTimeSeconds);
 		evaluationTimeSeconds = 0.0;
-		gameSession.restart(playerHealth, enemyHealth);
+		gameSession.restart(playerHealth, enemyHealth, summonedGoblinHealth);
 		player.setPosition(playerStartPosition);
 		player.setTexture(playerIdleTexture);
 		player.setTextureRect(sf::IntRect({ 0, 0 }, { playerFrameSize, playerFrameSize }));
@@ -794,17 +843,19 @@ int main()
 		archerFacingRow = 0;
 
 		ogreContext = {};
-		ogreContext.detectionRange = 450.f;
+		ai::resetOgrePhase(ogrePhaseState, ogreContext);
 		ogreContext.attackRange = 85.f;
-		ogreContext.moveSpeed = 65.f;
 		ogreContext.enemyPosition = enemies[2].sprite.getTransform().transformPoint(
 			{ playerFrameSize / 2.f, 244.f });
 		ogreContext.playerPosition = playerStartGround;
 		ai::buildOgreBehaviourTree(ogreTree);
 		ogrePathState = {};
 		ogreCombatState = {};
-		ogreAnimationTime = 0.f;
-		ogreFacingRow = 0;
+		ogreAnimationState = {};
+		ogreSummonState = {};
+		ogreContext.summonAvailable = false;
+		summonedGoblinGround = {};
+		summonedGoblinSprites.clear();
 
 		defeatReported = false;
 		sf::Vector2f cameraCenter = playerStartPosition;
@@ -908,7 +959,7 @@ int main()
 			ai::updatePlayerAttack(playerAttackState, deltaTime);
 
 		// Use the player's collision-foot bottom and the Skeleton's visible foot line.
-		const sf::Vector2f playerGroundPosition{
+		sf::Vector2f playerGroundPosition{
 			player.getPosition().x,
 			player.getPosition().y + playerColliderTopOffset + playerColliderHeight
 		};
@@ -930,6 +981,22 @@ int main()
 					std::cout << "Player hit " << enemySpawns[i].role << " for "
 						<< ai::playerAttackDamage << " damage ("
 						<< enemyHealth[i].current << " HP remaining).\n";
+				}
+			}
+			for (std::size_t i = 0; i < summonedGoblinSprites.size(); ++i)
+			{
+				if (summonedGoblinHealth[i].isDefeated())
+					continue;
+				const bool clearLineOfSight = ai::hasClearLineOfSight(
+					playerGroundPosition, summonedGoblinGround[i], ogreRayCanOccupy, 8.f);
+				if (ai::applyPlayerAttackDamage(playerAttackUpdate, summonedGoblinHealth[i],
+					playerGroundPosition, playerColliderWidth, playerColliderHeight,
+					summonedGoblinGround[i], summonedGoblinColliderWidth,
+					summonedGoblinColliderHeight, clearLineOfSight))
+				{
+					std::cout << "Player hit " << summonedGoblinRoles[i] << " for "
+						<< ai::playerAttackDamage << " damage ("
+						<< summonedGoblinHealth[i].current << " HP remaining).\n";
 				}
 			}
 		}
@@ -1203,14 +1270,54 @@ int main()
 		}
 
 		// The stationary Ogre makes decisions using ground positions in world space.
+		if (!enemyHealth[2].isDefeated() &&
+			ai::activateOgrePhaseTwo(ogrePhaseState, ogreContext, enemyHealth[2].current))
+			std::cout << "Dungeon Ogre entered Phase 2; Summon is queued.\n";
 		ogreContext.enemyPosition = enemies[2].sprite.getTransform().transformPoint(
 			{ playerFrameSize / 2.f, 244.f });
 		ogreContext.playerPosition = playerGroundPosition;
 		ogreContext.hasLineOfSight = ai::hasClearLineOfSight(
 			ogreContext.enemyPosition, ogreContext.playerPosition, ogreRayCanOccupy, 12.f);
-		ai::updateOgreVisibility(ogreContext);
+		ai::updateOgreVisibility(ogreContext, ogrePhaseState.phaseTwoActive);
+		ogreContext.summonAvailable = ogrePhaseState.phaseTwoActive &&
+			!ogreSummonState.completed && !enemyHealth[2].isDefeated();
+		const auto findSafeSummonPositions = [&]
+		{
+			return ai::findOgreSummonPositions(ogreContext.enemyPosition,
+				tilesAcross, tilesDown, static_cast<float>(tileSize),
+				summonedGoblinCellWalkable,
+				[&](const sf::Vector2f& position)
+				{
+					if (!summonedGoblinCanOccupy(position) ||
+						footprintsOverlap(position, summonedGoblinColliderWidth,
+							summonedGoblinColliderHeight, playerGroundPosition,
+							playerColliderWidth, playerColliderHeight))
+						return false;
+					const std::array<sf::Vector2f, 3> enemyPositions{
+						skeletonContext.enemyPosition, archerContext.enemyPosition,
+						ogreContext.enemyPosition };
+					for (std::size_t enemy = 0; enemy < enemyPositions.size(); ++enemy)
+					{
+						if (!enemyHealth[enemy].isDefeated() &&
+							footprintsOverlap(position, summonedGoblinColliderWidth,
+								summonedGoblinColliderHeight, enemyPositions[enemy],
+								enemyFootWidths[enemy], enemyFootHeights[enemy]))
+							return false;
+					}
+					return true;
+				});
+		};
+		const auto setCircleLayout = [&](const std::array<sf::Vector2f, 3>& goblinPositions)
+		{
+			const ai::OgreSummonCircleLayout layout = ai::makeOgreSummonCircleLayout(
+				ogreContext.enemyPosition, goblinPositions);
+			summoningCircle.setPosition(layout.center);
+			const float scale = layout.size.x / (ai::ogreSummonCircleRadius * 2.f);
+			summoningCircle.setScale({ scale, scale });
+		};
 		const ai::EnemyContext::Action previousOgreAction = ogreContext.currentAction;
 		ai::OgreCombatUpdate ogreAttackUpdate{};
+		bool ogreSummonStartedThisFrame = false;
 		if (playerHealth.current > 0 && !enemyHealth[2].isDefeated())
 		{
 			const auto tickStart = std::chrono::steady_clock::now();
@@ -1219,6 +1326,31 @@ int main()
 				std::chrono::steady_clock::now() - tickStart).count();
 			evaluationLogger.recordBehaviourTreeTick(evaluationTimeSeconds,
 				"Dungeon Ogre", static_cast<std::uint64_t>(tickDuration));
+			if (ogreContext.currentAction == ai::EnemyContext::Action::Summon &&
+				previousOgreAction != ai::EnemyContext::Action::Summon &&
+				ai::beginOgreSummon(ogreSummonState))
+			{
+				ogreSummonStartedThisFrame = true;
+				evaluationLogger.recordCombat(evaluationTimeSeconds, "Dungeon Ogre",
+					"summon_activated", ai::ogreDistance(ogreContext), ogreContext.hasLineOfSight);
+				const sf::Vector2f knockback = ai::applyOgreSummonKnockback(
+					player.getPosition(), playerGroundPosition, ogreContext.enemyPosition,
+					canOccupy);
+				if (knockback.x != 0.f || knockback.y != 0.f)
+				{
+					player.move(knockback);
+					playerGroundPosition += knockback;
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Dungeon Ogre",
+						"player_knockback", ai::ogreDistance(ogreContext),
+						ogreContext.hasLineOfSight);
+				}
+				const ai::OgreSummonPositionSearch initialSearch = findSafeSummonPositions();
+				const std::array<sf::Vector2f, 3> initialPositions =
+					initialSearch.positions.value_or(std::array<sf::Vector2f, 3>{
+						ogreContext.enemyPosition, ogreContext.enemyPosition,
+						ogreContext.enemyPosition });
+				setCircleLayout(initialPositions);
+			}
 			const bool ogreHitWasApplied = ogreCombatState.hitApplied;
 			ogreAttackUpdate = ai::updateOgreCombat(
 				ogreCombatState, ogreContext, playerHealth, deltaTime);
@@ -1236,10 +1368,60 @@ int main()
 			ogreContext.moveDirection = { 0.f, 0.f };
 			ogreContext.playerVisible = false;
 			ogreContext.attackCycleActive = false;
+			ogreContext.summonAvailable = false;
 			ogreCombatState = {};
+			ogreSummonState.sequenceActive = false;
+			ogreSummonState.completed = true;
 		}
+		bool ogreSummonSpawnedThisFrame = false;
+		if (!ogreSummonStartedThisFrame &&
+			ogreContext.currentAction == ai::EnemyContext::Action::Summon &&
+			ai::updateOgreSummon(ogreSummonState, deltaTime))
+		{
+			const ai::OgreSummonPositionSearch spawnSearch = findSafeSummonPositions();
+			if (spawnSearch.positions)
+			{
+				std::vector<sf::Sprite> newGoblinSprites;
+				newGoblinSprites.reserve(spawnSearch.positions->size());
+				for (const sf::Vector2f& ground : *spawnSearch.positions)
+				{
+					sf::Sprite sprite(summonedGoblinTexture,
+						sf::IntRect({ 0, 0 }, { playerFrameSize, playerFrameSize }));
+					sprite.setOrigin({ playerFrameSize / 2.f, playerFrameSize / 2.f });
+					sprite.setScale({ summonedGoblinScale, summonedGoblinScale });
+					sprite.setPosition({ ground.x,
+						ground.y - (244.f - playerFrameSize / 2.f) * summonedGoblinScale });
+					newGoblinSprites.push_back(std::move(sprite));
+				}
+				summonedGoblinSprites.swap(newGoblinSprites);
+				summonedGoblinGround = *spawnSearch.positions;
+				setCircleLayout(summonedGoblinGround);
+				summonedGoblinHealth = {
+					ai::EnemyHealth{ ai::summonedGoblinHealth },
+					ai::EnemyHealth{ ai::summonedGoblinHealth },
+					ai::EnemyHealth{ ai::summonedGoblinHealth }
+				};
+				ai::completeOgreSummon(ogreSummonState);
+				ogreSummonSpawnedThisFrame = true;
+				ogreContext.summonAvailable = false;
+				evaluationLogger.recordCombat(evaluationTimeSeconds, "Dungeon Ogre",
+					"goblins_spawned", ai::ogreDistance(ogreContext),
+					ogreContext.hasLineOfSight);
+			}
+			else
+			{
+				std::cerr << "Dungeon Ogre summon retry: found "
+					<< spawnSearch.safeNearbyCells << " safe positions among "
+					<< spawnSearch.nearbyWalkableCells
+					<< " nearby walkable tiles; exactly three are required. Retrying in "
+					<< ai::ogreSummonRetrySeconds << " seconds.\n";
+				ai::failOgreSummonSpawn(ogreSummonState);
+			}
+		}
+		if (!ogreSummonSpawnedThisFrame)
+			ai::updateOgreSummonCircle(ogreSummonState, deltaTime);
 		if (ogreAttackUpdate.attackStarted)
-			ogreFacingRow = ai::ogreFacingRow(ogreContext.enemyPosition,
+			ogreAnimationState.facingRow = ai::ogreFacingRow(ogreContext.enemyPosition,
 				ogreContext.playerPosition);
 		if (ogreAttackUpdate.damageApplied)
 			std::cout << "Dungeon Ogre hit the Player for " << ai::ogreHeavyAttackDamage << " damage.\n";
@@ -1251,6 +1433,7 @@ int main()
 			case ai::EnemyContext::Action::Chase:       actionName = "Chase"; break;
 			case ai::EnemyContext::Action::HeavyAttack: actionName = "HeavyAttack"; break;
 			case ai::EnemyContext::Action::Recovery:    actionName = "Recovery"; break;
+			case ai::EnemyContext::Action::Summon:      actionName = "Summon"; break;
 			default: break;
 			}
 			std::cout << "Dungeon Ogre: " << actionName << '\n';
@@ -1261,6 +1444,7 @@ int main()
 		case ai::EnemyContext::Action::Chase:       ogreActionName = "Chase"; break;
 		case ai::EnemyContext::Action::HeavyAttack: ogreActionName = "HeavyAttack"; break;
 		case ai::EnemyContext::Action::Recovery:    ogreActionName = "Recovery"; break;
+		case ai::EnemyContext::Action::Summon:      ogreActionName = "Summon"; break;
 		default: break;
 		}
 		if (playerHealth.current > 0 && !enemyHealth[2].isDefeated())
@@ -1286,15 +1470,11 @@ int main()
 		if (!ogrePathWasUnavailable && ogrePathState.pathFailed &&
 			ogreContext.currentAction == ai::EnemyContext::Action::Chase)
 			std::cerr << "Dungeon Ogre: no A* path to Player; holding position.\n";
-		const bool ogreIsWalking = ogreMovement.x != 0.f || ogreMovement.y != 0.f;
-		if (ogreIsWalking)
-		{
-			if (std::abs(ogreMovement.x) > std::abs(ogreMovement.y))
-				ogreFacingRow = ogreMovement.x > 0.f ? 3 : 2;
-			else
-				ogreFacingRow = ogreMovement.y > 0.f ? 0 : 1;
-		}
-		constexpr float ogreScale = 0.9f;
+		const ai::OgreLocomotionFrame ogreLocomotion = ai::updateOgreLocomotion(
+			ogreAnimationState, ogreMovement.x, ogreMovement.y, deltaTime,
+			ogreAttackUpdate.animationActive, idleFramesPerSecond, walkFramesPerSecond);
+		const bool ogreIsWalking = ogreLocomotion.walking;
+		constexpr float ogreScale = 1.05f;
 		constexpr float ogreFootOffset = (244.f - playerFrameSize / 2.f) * ogreScale;
 		enemies[2].sprite.setPosition({ ogreContext.enemyPosition.x,
 			ogreContext.enemyPosition.y - ogreFootOffset });
@@ -1302,17 +1482,16 @@ int main()
 		{
 			enemies[2].sprite.setTexture(ogreAttackTexture);
 			enemies[2].sprite.setTextureRect(sf::IntRect(
-				{ ogreAttackUpdate.frame * playerFrameSize, ogreFacingRow * playerFrameSize },
+				{ ogreAttackUpdate.frame * playerFrameSize,
+					ogreLocomotion.facingRow * playerFrameSize },
 				{ playerFrameSize, playerFrameSize }));
 		}
 		else
 		{
-			ogreAnimationTime += deltaTime;
-			const float ogreFps = ogreIsWalking ? walkFramesPerSecond : idleFramesPerSecond;
-			const int ogreFrame = static_cast<int>(ogreAnimationTime * ogreFps) % animationFrameCount;
 			enemies[2].sprite.setTexture(ogreIsWalking ? ogreWalkTexture : enemies[2].texture);
 			enemies[2].sprite.setTextureRect(sf::IntRect(
-				{ ogreFrame * playerFrameSize, ogreFacingRow * playerFrameSize },
+				{ ogreLocomotion.frame * playerFrameSize,
+					ogreLocomotion.facingRow * playerFrameSize },
 				{ playerFrameSize, playerFrameSize }));
 		}
 
@@ -1388,7 +1567,7 @@ int main()
 				{ frame * playerFrameSize, facingRow * playerFrameSize },
 				{ playerFrameSize, playerFrameSize }));
 		}
-		gameSession.update(playerHealth, enemyHealth);
+		gameSession.update(playerHealth, enemyHealth, summonedGoblinHealth);
 
 		const sf::Vector2f viewSize = camera.getSize();
 		sf::Vector2f cameraCenter = player.getPosition();
@@ -1426,7 +1605,11 @@ int main()
 			float groundY;
 		};
 		std::vector<DepthItem> depthItems;
-		depthItems.reserve(props.size() + enemies.size() + 1);
+		depthItems.reserve(props.size() + enemies.size() + summonedGoblinSprites.size() + 1);
+		if (ogreSummonState.sequenceActive || ogreSummonState.circleVisible)
+		{
+			window.draw(summoningCircle);
+		}
 		for (WorldProp& prop : props)
 		{
 			if (prop.blocksMovement)
@@ -1442,6 +1625,12 @@ int main()
 			const float enemyGroundY = enemies[i].sprite.getTransform().transformPoint(
 				{ playerFrameSize / 2.f, skeletonFootYInFrame }).y;
 			depthItems.push_back({ &enemies[i].sprite, enemyGroundY });
+		}
+		for (std::size_t i = 0; i < summonedGoblinSprites.size(); ++i)
+		{
+			if (!ai::shouldRenderEnemy(summonedGoblinHealth[i]))
+				continue;
+			depthItems.push_back({ &summonedGoblinSprites[i], summonedGoblinGround[i].y });
 		}
 		std::stable_sort(depthItems.begin(), depthItems.end(),
 			[](const DepthItem& left, const DepthItem& right)
@@ -1467,6 +1656,21 @@ int main()
 			enemyHealthBars[i].setPosition(barPosition);
 			window.draw(enemyHealthBackgrounds[i]);
 			window.draw(enemyHealthBars[i]);
+		}
+		for (std::size_t i = 0; i < summonedGoblinSprites.size(); ++i)
+		{
+			if (!ai::shouldRenderEnemy(summonedGoblinHealth[i]))
+				continue;
+			sf::RectangleShape background({ 30.f, 5.f });
+			background.setFillColor(sf::Color(40, 20, 20));
+			background.setPosition({ summonedGoblinGround[i].x - 15.f,
+				summonedGoblinGround[i].y - 140.f * summonedGoblinScale });
+			sf::RectangleShape bar({ 30.f * summonedGoblinHealth[i].current /
+				static_cast<float>(summonedGoblinHealth[i].maximum), 5.f });
+			bar.setFillColor(sf::Color(210, 55, 50));
+			bar.setPosition(background.getPosition());
+			window.draw(background);
+			window.draw(bar);
 		}
 		for (const ai::ArcherProjectile& projectile : archerProjectiles)
 		{

@@ -23,6 +23,7 @@ namespace ai
         bool playerVisible = false;
         bool hasLineOfSight = false;
         bool attackCycleActive = false;
+        bool summonAvailable = false;
 
         // Movement requested by the Behaviour Tree
         sf::Vector2f moveDirection{0.f, 0.f};
@@ -40,7 +41,8 @@ namespace ai
             RangedAttack,
             Reposition,
             HeavyAttack,
-            Recovery
+            Recovery,
+            Summon
         };
 
         Action currentAction = Action::Idle;
