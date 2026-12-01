@@ -13,7 +13,9 @@ namespace ai
 {
     inline constexpr float ogreFootWidth = 32.f;
     inline constexpr float ogreFootHeight = 20.f;
-    inline constexpr float ogreNavigationGroundOffset = 104.f;
+    // Keep Ogre waypoints at tile centres, matching worldToGridCell's coordinates.
+    inline constexpr float ogreNavigationGroundOffset = 64.f;
+    inline constexpr float ogreAttackMovementInset = 1.f;
 
     struct OgrePathState
     {
@@ -72,14 +74,14 @@ namespace ai
         const bool retryAfterFailure = state.pathFailed && state.lastStart != startCell;
         if (destinationChanged || invalidPath || retryAfterFailure || state.stuckTime >= 0.5f)
         {
-            const bool firstAttempt = !state.hasAttempted;
             state.path = findAStarPathMeasured(startCell, goalCell, grid,
                 isCellWalkable, onAStarSearch);
             state.destination = goalCell;
             state.lastStart = startCell;
             state.hasAttempted = true;
             state.pathFailed = state.path.empty();
-            state.nextWaypoint = state.path.empty() ? 0 : (firstAttempt ? 0 : 1);
+            // The Ogre already occupies the start cell; do not walk back to its centre.
+            state.nextWaypoint = state.path.empty() ? 0 : 1;
             state.stuckTime = 0.f;
         }
 
@@ -133,7 +135,10 @@ namespace ai
         // Do not let the last step carry the Ogre through its HeavyAttack range.
         const sf::Vector2f toPlayer = context.playerPosition - start;
         const float playerDistance = std::sqrt(toPlayer.x * toPlayer.x + toPlayer.y * toPlayer.y);
-        if (playerDistance <= context.attackRange)
+        // Stop just inside the decision range so float rounding cannot leave Chase stuck at 85.
+        const float movementStopRange = std::max(0.f,
+            context.attackRange - ogreAttackMovementInset);
+        if (playerDistance <= movementStopRange)
         {
             context.moveDirection = { 0.f, 0.f };
             return { 0.f, 0.f };
@@ -142,7 +147,7 @@ namespace ai
         {
             const float projection = toPlayer.x * direction.x + toPlayer.y * direction.y;
             const float rangeGap = playerDistance * playerDistance -
-                context.attackRange * context.attackRange;
+                movementStopRange * movementStopRange;
             if (projection > 0.f && rangeGap > 0.f)
             {
                 const float discriminant = projection * projection - rangeGap;

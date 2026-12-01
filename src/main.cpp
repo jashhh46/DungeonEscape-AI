@@ -15,6 +15,7 @@
 #include "ai/enemies/OgreAnimation.hpp"
 #include "ai/enemies/OgrePhase.hpp"
 #include "ai/enemies/OgreSummoning.hpp"
+#include "ai/enemies/SummonedGoblinAI.hpp"
 #include "player/PlayerAttack.hpp"
 #include "game/EnemyHealth.hpp"
 #include "player/PlayerCombat.hpp"
@@ -26,6 +27,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <random>
 #include <string>
@@ -153,9 +155,25 @@ struct EnemyVisual
 constexpr float summonedGoblinColliderWidth = 22.f;
 constexpr float summonedGoblinColliderHeight = 14.f;
 constexpr float summonedGoblinScale = 0.6f;
+constexpr float summonedCasterFrameSize = 313.5f;
 constexpr std::array<std::string_view, 3> summonedGoblinRoles{
-	"Melee Goblin A", "Melee Goblin B", "Future Firecaster Goblin"
+	"Melee Goblin A", "Melee Goblin B", "Goblin Caster"
 };
+
+sf::IntRect summonedCasterFrameRect(int column, int row)
+{
+	constexpr int sheetSize = 1254;
+	constexpr int frameCount = 4;
+	const int left = static_cast<int>(std::lround(column *
+		static_cast<float>(sheetSize) / frameCount));
+	const int right = static_cast<int>(std::lround((column + 1) *
+		static_cast<float>(sheetSize) / frameCount));
+	const int top = static_cast<int>(std::lround(row *
+		static_cast<float>(sheetSize) / frameCount));
+	const int bottom = static_cast<int>(std::lround((row + 1) *
+		static_cast<float>(sheetSize) / frameCount));
+	return sf::IntRect({ left, top }, { right - left, bottom - top });
+}
 
 struct WorldProp
 {
@@ -359,6 +377,49 @@ int main()
 		return 1;
 	}
 	summonedGoblinTexture.setSmooth(false);
+
+	sf::Texture goblinWalkTexture;
+	sf::Texture goblinAttackTexture;
+	if (!goblinWalkTexture.loadFromFile("Assets/characters/goblin/goblin_run_sheet.png") ||
+		!goblinAttackTexture.loadFromFile("Assets/characters/goblin/goblin_attack_sheet.png"))
+	{
+		std::cerr << "Could not load summoned Goblin animation sheets.\n";
+		return 1;
+	}
+	goblinWalkTexture.setSmooth(false);
+	goblinAttackTexture.setSmooth(false);
+
+	sf::Texture goblinCasterIdleTexture;
+	sf::Texture goblinCasterWalkTexture;
+	sf::Texture goblinCasterAttackTexture;
+	sf::Texture goblinCasterHurtTexture;
+	if (!goblinCasterIdleTexture.loadFromFile(
+		"Assets/characters/goblin caster/0e8e30ed-dc5f-416a-a963-075832e79f7e.png") ||
+		!goblinCasterWalkTexture.loadFromFile(
+		"Assets/characters/goblin caster/b679a46c-7fac-4bc9-96fe-87443f53576b.png") ||
+		!goblinCasterAttackTexture.loadFromFile(
+		"Assets/characters/goblin caster/ad232943-6da9-4e77-9dc9-ae91d248845d.png") ||
+		!goblinCasterHurtTexture.loadFromFile(
+		"Assets/characters/goblin caster/7093f925-90af-48c7-b716-332ecb2a051a.png"))
+	{
+		std::cerr << "Could not load Goblin Caster sheets.\n";
+		return 1;
+	}
+	goblinCasterIdleTexture.setSmooth(false);
+	goblinCasterWalkTexture.setSmooth(false);
+	goblinCasterAttackTexture.setSmooth(false);
+	goblinCasterHurtTexture.setSmooth(false);
+
+	sf::Texture goblinChargeTexture;
+	sf::Texture fireballTexture;
+	if (!goblinChargeTexture.loadFromFile("Assets/vfx/vfx_levelup.png") ||
+		!fireballTexture.loadFromFile("Assets/vfx/vfx_fire.png"))
+	{
+		std::cerr << "Could not load Goblin Caster effects.\n";
+		return 1;
+	}
+	goblinChargeTexture.setSmooth(false);
+	fireballTexture.setSmooth(false);
 
 	sf::Texture floorTexture;
 	if (!floorTexture.loadFromFile("Assets/tileset/floor_plain.png"))
@@ -622,6 +683,8 @@ int main()
 	ogreContext.detectionRange = 450.f;
 	ogreContext.attackRange = 85.f;
 	ogreContext.moveSpeed = 65.f;
+	ogreContext.enemyPosition = cellCenter(enemySpawns[2].cell);
+	ogreContext.enemyPosition.y += (244.f - playerFrameSize / 2.f) * 1.05f;
 	ai::BehaviourTree ogreTree;
 	ai::buildOgreBehaviourTree(ogreTree);
 	ai::OgrePathState ogrePathState;
@@ -635,6 +698,20 @@ int main()
 	std::array<sf::Vector2f, 3> summonedGoblinGround{};
 	std::vector<sf::Sprite> summonedGoblinSprites;
 	summonedGoblinSprites.reserve(summonedGoblinHealth.size());
+	std::array<ai::EnemyContext, 3> summonedGoblinContexts{};
+	std::array<ai::BehaviourTree, 3> summonedGoblinTrees;
+	std::array<ai::SkeletonPathState, 2> summonedMeleePaths{};
+	ai::ArcherPathState summonedCasterPath{};
+	std::array<ai::SummonedMeleeAttackState, 2> summonedMeleeAttacks{};
+	ai::SummonedCasterState summonedCasterState{};
+	ai::SummonedCasterHurtState summonedCasterHurtState{};
+	ai::SummonedPlayerVelocityState summonedPlayerVelocityState{};
+	std::vector<ai::SummonedFireball> summonedFireballs;
+	std::array<float, 3> summonedAnimationTimes{};
+	std::array<int, 3> summonedFacingRows{};
+	for (std::size_t i = 0; i < 2; ++i)
+		ai::buildSummonedMeleeGoblinTree(summonedGoblinTrees[i]);
+	ai::buildSummonedCasterTree(summonedGoblinTrees[2]);
 	sf::CircleShape summoningCircle(ai::ogreSummonCircleRadius, 48);
 	summoningCircle.setOrigin({ ai::ogreSummonCircleRadius,
 		ai::ogreSummonCircleRadius });
@@ -793,6 +870,9 @@ int main()
 	float archerAnimationTime = 0.f;
 	int archerFacingRow = 0;
 	ai::OgreAnimationState ogreAnimationState;
+	const bool traceOgreFrames = std::getenv("DUNGEONESCAPE_OGRE_TRACE") != nullptr;
+	ai::OgreFrameSample previousOgreFrame{};
+	bool hasPreviousOgreFrame = false;
 	const auto resetGameSession = [&]
 	{
 		evaluationLogger.startNewTrial(evaluationTimeSeconds);
@@ -845,17 +925,31 @@ int main()
 		ogreContext = {};
 		ai::resetOgrePhase(ogrePhaseState, ogreContext);
 		ogreContext.attackRange = 85.f;
-		ogreContext.enemyPosition = enemies[2].sprite.getTransform().transformPoint(
-			{ playerFrameSize / 2.f, 244.f });
+		ogreContext.enemyPosition = cellCenter(enemySpawns[2].cell);
+		ogreContext.enemyPosition.y += (244.f - playerFrameSize / 2.f) * 1.05f;
 		ogreContext.playerPosition = playerStartGround;
 		ai::buildOgreBehaviourTree(ogreTree);
 		ogrePathState = {};
 		ogreCombatState = {};
 		ogreAnimationState = {};
+		hasPreviousOgreFrame = false;
 		ogreSummonState = {};
 		ogreContext.summonAvailable = false;
 		summonedGoblinGround = {};
 		summonedGoblinSprites.clear();
+		summonedGoblinContexts = {};
+		for (std::size_t i = 0; i < 2; ++i)
+			ai::buildSummonedMeleeGoblinTree(summonedGoblinTrees[i]);
+		ai::buildSummonedCasterTree(summonedGoblinTrees[2]);
+		summonedMeleePaths = {};
+		summonedCasterPath = {};
+		summonedMeleeAttacks = {};
+		summonedCasterState = {};
+		summonedCasterHurtState = {};
+		summonedPlayerVelocityState = {};
+		summonedFireballs.clear();
+		summonedAnimationTimes = {};
+		summonedFacingRows = {};
 
 		defeatReported = false;
 		sf::Vector2f cameraCenter = playerStartPosition;
@@ -963,6 +1057,8 @@ int main()
 			player.getPosition().x,
 			player.getPosition().y + playerColliderTopOffset + playerColliderHeight
 		};
+		const bool playerVelocityReliable = ai::updateSummonedPlayerVelocity(
+			summonedPlayerVelocityState, playerGroundPosition, deltaTime);
 		constexpr float skeletonFootYInFrame = 244.f;
 		if (playerAttackUpdate.damageFrame)
 		{
@@ -994,9 +1090,16 @@ int main()
 					summonedGoblinGround[i], summonedGoblinColliderWidth,
 					summonedGoblinColliderHeight, clearLineOfSight))
 				{
+					evaluationLogger.recordCombat(evaluationTimeSeconds,
+						std::string(summonedGoblinRoles[i]), "damaged_by_Player",
+						ai::distanceBetween(playerGroundPosition, summonedGoblinGround[i]),
+						clearLineOfSight);
 					std::cout << "Player hit " << summonedGoblinRoles[i] << " for "
 						<< ai::playerAttackDamage << " damage ("
 						<< summonedGoblinHealth[i].current << " HP remaining).\n";
+					if (i == 2 && !summonedGoblinHealth[i].isDefeated())
+						ai::beginSummonedCasterHurt(summonedCasterHurtState,
+							summonedGoblinGround[i], playerGroundPosition);
 				}
 			}
 		}
@@ -1273,8 +1376,6 @@ int main()
 		if (!enemyHealth[2].isDefeated() &&
 			ai::activateOgrePhaseTwo(ogrePhaseState, ogreContext, enemyHealth[2].current))
 			std::cout << "Dungeon Ogre entered Phase 2; Summon is queued.\n";
-		ogreContext.enemyPosition = enemies[2].sprite.getTransform().transformPoint(
-			{ playerFrameSize / 2.f, 244.f });
 		ogreContext.playerPosition = playerGroundPosition;
 		ogreContext.hasLineOfSight = ai::hasClearLineOfSight(
 			ogreContext.enemyPosition, ogreContext.playerPosition, ogreRayCanOccupy, 12.f);
@@ -1383,18 +1484,40 @@ int main()
 			{
 				std::vector<sf::Sprite> newGoblinSprites;
 				newGoblinSprites.reserve(spawnSearch.positions->size());
-				for (const sf::Vector2f& ground : *spawnSearch.positions)
+				for (std::size_t goblinIndex = 0;
+					goblinIndex < spawnSearch.positions->size(); ++goblinIndex)
 				{
-					sf::Sprite sprite(summonedGoblinTexture,
-						sf::IntRect({ 0, 0 }, { playerFrameSize, playerFrameSize }));
-					sprite.setOrigin({ playerFrameSize / 2.f, playerFrameSize / 2.f });
-					sprite.setScale({ summonedGoblinScale, summonedGoblinScale });
+					const sf::Vector2f ground = (*spawnSearch.positions)[goblinIndex];
+					const bool caster = goblinIndex == 2;
+					const int frameSize = caster
+						? static_cast<int>(std::lround(summonedCasterFrameSize)) : playerFrameSize;
+					const float scale = caster ? 0.5f : summonedGoblinScale;
+					const sf::Texture& idleTexture = caster
+						? goblinCasterIdleTexture : summonedGoblinTexture;
+					const sf::IntRect frameRect = caster ? summonedCasterFrameRect(0, 0)
+						: sf::IntRect({ 0, 0 }, { frameSize, frameSize });
+					sf::Sprite sprite(idleTexture, frameRect);
+					sprite.setOrigin({ frameRect.size.x / 2.f, frameRect.size.y / 2.f });
+					sprite.setScale({ scale, scale });
+					const float feetInFrame = caster ? 300.f : 244.f;
 					sprite.setPosition({ ground.x,
-						ground.y - (244.f - playerFrameSize / 2.f) * summonedGoblinScale });
+						ground.y - (feetInFrame - frameSize / 2.f) * scale });
 					newGoblinSprites.push_back(std::move(sprite));
 				}
 				summonedGoblinSprites.swap(newGoblinSprites);
 				summonedGoblinGround = *spawnSearch.positions;
+				for (std::size_t i = 0; i < summonedGoblinContexts.size(); ++i)
+				{
+					auto& context = summonedGoblinContexts[i];
+					context.detectionRange = i == 2 ? ai::summonedCasterDetectionRange
+						: ai::summonedGoblinDetectionRange;
+					context.moveSpeed = i == 2 ? ai::summonedCasterSpeed
+						: ai::summonedMeleeGoblinSpeed;
+					context.attackRange = i == 2 ? 0.f : ai::summonedMeleeGoblinRange;
+					context.enemyPosition = summonedGoblinGround[i];
+					context.playerPosition = playerGroundPosition;
+					context.currentAction = ai::EnemyContext::Action::Idle;
+				}
 				setCircleLayout(summonedGoblinGround);
 				summonedGoblinHealth = {
 					ai::EnemyHealth{ ai::summonedGoblinHealth },
@@ -1475,9 +1598,6 @@ int main()
 			ogreAttackUpdate.animationActive, idleFramesPerSecond, walkFramesPerSecond);
 		const bool ogreIsWalking = ogreLocomotion.walking;
 		constexpr float ogreScale = 1.05f;
-		constexpr float ogreFootOffset = (244.f - playerFrameSize / 2.f) * ogreScale;
-		enemies[2].sprite.setPosition({ ogreContext.enemyPosition.x,
-			ogreContext.enemyPosition.y - ogreFootOffset });
 		if (ogreAttackUpdate.animationActive)
 		{
 			enemies[2].sprite.setTexture(ogreAttackTexture);
@@ -1494,6 +1614,231 @@ int main()
 					ogreLocomotion.facingRow * playerFrameSize },
 				{ playerFrameSize, playerFrameSize }));
 		}
+		const int ogreRenderedFrame = ogreAttackUpdate.animationActive
+			? ogreAttackUpdate.frame : ogreLocomotion.frame;
+		enemies[2].sprite.setPosition(ai::ogreSpritePositionForGround(
+			ogreContext.enemyPosition, ogreScale, ogreAttackUpdate.animationActive,
+			ogreIsWalking, ogreRenderedFrame));
+
+		// Each summoned Goblin owns its own context, tree, path and combat timers.
+		for (std::size_t i = 0; i < summonedGoblinSprites.size(); ++i)
+		{
+			auto& context = summonedGoblinContexts[i];
+			const bool caster = i == 2;
+			const std::string role(summonedGoblinRoles[i]);
+			if (summonedGoblinHealth[i].isDefeated() || playerHealth.current <= 0)
+			{
+				context.currentAction = ai::EnemyContext::Action::Idle;
+				context.moveDirection = {};
+				if (caster)
+					summonedFireballs.clear();
+				continue;
+			}
+			context.enemyPosition = summonedGoblinGround[i];
+			context.playerPosition = playerGroundPosition;
+			context.hasLineOfSight = ai::hasClearLineOfSight(
+				context.enemyPosition, context.playerPosition, ogreRayCanOccupy, 12.f);
+			ai::updateSummonedGoblinVisibility(context);
+			const int casterHurtFrame = caster
+				? ai::updateSummonedCasterHurt(summonedCasterHurtState, deltaTime) : 0;
+			const auto previousAction = context.currentAction;
+			if (caster && summonedCasterHurtState.active)
+			{
+				context.currentAction = ai::EnemyContext::Action::Idle;
+				context.moveDirection = {};
+			}
+			else
+			{
+				const auto tickStart = std::chrono::steady_clock::now();
+				summonedGoblinTrees[i].tick(context, deltaTime);
+				const auto tickDuration = std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now() - tickStart).count();
+				evaluationLogger.recordBehaviourTreeTick(evaluationTimeSeconds, role,
+					static_cast<std::uint64_t>(tickDuration));
+			}
+			const char* actionName = "Idle";
+			switch (context.currentAction)
+			{
+			case ai::EnemyContext::Action::Chase: actionName = "Chase"; break;
+			case ai::EnemyContext::Action::Attack: actionName = "Attack"; break;
+			case ai::EnemyContext::Action::Retreat: actionName = "Retreat"; break;
+			case ai::EnemyContext::Action::RangedAttack: actionName = "FireballAttack"; break;
+			case ai::EnemyContext::Action::Reposition: actionName = "Reposition"; break;
+			case ai::EnemyContext::Action::Approach: actionName = "Approach"; break;
+			default: break;
+			}
+			evaluationLogger.recordAction(evaluationTimeSeconds, role, actionName,
+				ai::summonedGoblinDistance(context), context.hasLineOfSight);
+			evaluationLogger.recordDetection(evaluationTimeSeconds, role,
+				context.playerVisible, ai::summonedGoblinDistance(context), context.hasLineOfSight);
+
+			sf::Vector2f movement{};
+			if (!caster)
+			{
+				const bool pathWasFailed = summonedMeleePaths[i].pathFailed;
+				movement = ai::followSkeletonPath(context, summonedMeleePaths[i], deltaTime,
+					dungeon, static_cast<float>(tileSize), summonedGoblinCellWalkable,
+					summonedGoblinCanOccupy, 104.f,
+					[&](bool success, std::uint64_t durationMicroseconds)
+					{
+						evaluationLogger.recordAStar(evaluationTimeSeconds, role,
+							success, durationMicroseconds);
+					});
+				if (!pathWasFailed && summonedMeleePaths[i].pathFailed &&
+					context.currentAction == ai::EnemyContext::Action::Chase)
+					std::cerr << role << ": no A* path to Player; holding position.\n";
+				if (movement.x != 0.f || movement.y != 0.f)
+				{
+					if (std::abs(movement.x) > std::abs(movement.y))
+						summonedFacingRows[i] = movement.x > 0.f ? 3 : 2;
+					else
+						summonedFacingRows[i] = movement.y > 0.f ? 0 : 1;
+				}
+				const auto attack = ai::updateSummonedMeleeAttack(
+					summonedMeleeAttacks[i],
+					context.currentAction == ai::EnemyContext::Action::Attack,
+					context, playerHealth, deltaTime, ogreRayCanOccupy);
+				if (attack.started)
+					evaluationLogger.recordCombat(evaluationTimeSeconds, role, "attack_attempt",
+						ai::summonedGoblinDistance(context), context.hasLineOfSight);
+				if (attack.damageApplied)
+				{
+					evaluationLogger.recordCombat(evaluationTimeSeconds, role, "hit",
+						ai::summonedGoblinDistance(context), context.hasLineOfSight);
+					std::cout << role << " hit the Player for "
+						<< ai::summonedMeleeGoblinDamage << " damage.\n";
+				}
+				if (attack.missed)
+					evaluationLogger.recordCombat(evaluationTimeSeconds, role, "miss",
+						ai::summonedGoblinDistance(context), context.hasLineOfSight);
+				if (context.currentAction == ai::EnemyContext::Action::Attack)
+				{
+					const sf::Vector2f towardPlayer = context.playerPosition - context.enemyPosition;
+					if (std::abs(towardPlayer.x) > std::abs(towardPlayer.y))
+						summonedFacingRows[i] = towardPlayer.x > 0.f ? 3 : 2;
+					else
+						summonedFacingRows[i] = towardPlayer.y > 0.f ? 0 : 1;
+				}
+				const int frame = attack.active ? attack.frame : static_cast<int>(
+					summonedAnimationTimes[i] * (movement.x != 0.f || movement.y != 0.f
+						? walkFramesPerSecond : idleFramesPerSecond)) % animationFrameCount;
+				if (!attack.active)
+					summonedAnimationTimes[i] += deltaTime;
+				summonedGoblinSprites[i].setTexture(attack.active ? goblinAttackTexture :
+					(movement.x != 0.f || movement.y != 0.f ? goblinWalkTexture : summonedGoblinTexture));
+				summonedGoblinSprites[i].setTextureRect(sf::IntRect(
+					{ frame * playerFrameSize, summonedFacingRows[i] * playerFrameSize },
+					{ playerFrameSize, playerFrameSize }));
+				const float footOffset = (244.f - playerFrameSize / 2.f) * summonedGoblinScale;
+				summonedGoblinSprites[i].setPosition({ context.enemyPosition.x,
+					context.enemyPosition.y - footOffset });
+				summonedGoblinGround[i] = context.enemyPosition;
+			}
+			else
+			{
+				ai::SummonedCasterAttackUpdate casterAttack{};
+				if (summonedCasterHurtState.active)
+				{
+					// A successful Player hit interrupts charging, but not launched fireballs.
+					ai::updateSummonedCasterAttack(summonedCasterState, false, deltaTime);
+					summonedFacingRows[i] = summonedCasterHurtState.facingRow;
+				}
+				else
+				{
+				movement = ai::moveArcher(context, summonedCasterPath, deltaTime, dungeon,
+					static_cast<float>(tileSize), summonedGoblinCellWalkable,
+					summonedGoblinCanOccupy,
+					[&](const sf::Vector2f& from, const sf::Vector2f& to)
+					{
+						return ai::hasClearLineOfSight(from, to, ogreRayCanOccupy, 12.f);
+					},
+					[&](bool success, std::uint64_t durationMicroseconds)
+					{
+						evaluationLogger.recordAStar(evaluationTimeSeconds, role,
+							success, durationMicroseconds);
+					}, ai::ArcherMovementSettings{
+						180.f, 430.f, 300.f,
+						ai::summonedCasterAttackMinimum,
+						ai::summonedCasterAttackMaximum,
+						ai::summonedCasterDesiredDistance
+					});
+					if (movement.x != 0.f || movement.y != 0.f)
+						summonedFacingRows[i] = ai::summonedCasterFacingRow(
+							context.enemyPosition, context.enemyPosition + movement);
+					if (context.currentAction == ai::EnemyContext::Action::RangedAttack)
+						summonedFacingRows[i] = ai::summonedCasterFacingRow(
+							context.enemyPosition, context.playerPosition);
+					casterAttack = ai::updateSummonedCasterAttack(summonedCasterState,
+						context.currentAction == ai::EnemyContext::Action::RangedAttack,
+						deltaTime);
+				}
+				if (casterAttack.released)
+				{
+					const sf::Vector2f origin = context.enemyPosition + sf::Vector2f{ 0.f, -35.f };
+					const sf::Vector2f aimPosition = ai::predictSummonedPlayerPosition(
+						origin, context.playerPosition, summonedPlayerVelocityState.velocity,
+						playerVelocityReliable);
+					const sf::Vector2f velocity = ai::makeSummonedFireballVelocity(
+						origin, aimPosition);
+					if (velocity.x != 0.f || velocity.y != 0.f)
+					{
+						summonedFireballs.push_back({ origin, velocity, 4.f, 0.f, true, false });
+						evaluationLogger.recordCombat(evaluationTimeSeconds, role,
+							"attack_attempt", ai::summonedGoblinDistance(context),
+							context.hasLineOfSight);
+					}
+				}
+				const bool hurt = summonedCasterHurtState.active;
+				const bool firing = casterAttack.charging || casterAttack.released;
+				const sf::Texture& texture = hurt ? goblinCasterHurtTexture :
+					(firing ? goblinCasterAttackTexture : (movement.x != 0.f || movement.y != 0.f
+						? goblinCasterWalkTexture : goblinCasterIdleTexture));
+				const int frame = hurt ? casterHurtFrame : (firing ? casterAttack.attackFrame :
+					static_cast<int>(summonedAnimationTimes[i] *
+						(movement.x != 0.f || movement.y != 0.f
+							? walkFramesPerSecond : idleFramesPerSecond)) % 4);
+				if (!hurt && !firing)
+					summonedAnimationTimes[i] += deltaTime;
+				summonedGoblinSprites[i].setTexture(texture);
+				const sf::IntRect frameRect = summonedCasterFrameRect(frame, summonedFacingRows[i]);
+				summonedGoblinSprites[i].setTextureRect(frameRect);
+				summonedGoblinSprites[i].setOrigin({ frameRect.size.x / 2.f,
+					frameRect.size.y / 2.f });
+				const float feetOffset = (300.f - summonedCasterFrameSize / 2.f) * 0.5f;
+				summonedGoblinSprites[i].setPosition({ context.enemyPosition.x,
+					context.enemyPosition.y - feetOffset });
+				summonedGoblinGround[i] = context.enemyPosition;
+			}
+		}
+		const auto fireballCanOccupy = [&](const sf::Vector2f& center)
+		{
+			return ai::isFootprintClear({ center.x, center.y + 4.f }, 8.f, 8.f,
+				dungeon, static_cast<float>(tileSize),
+				[](TileType tile) { return isWalkable(tile); }) &&
+				propCollisionFree({ center.x, center.y + 4.f }, 8.f, 8.f);
+		};
+		if (summonedGoblinSprites.size() == 3 && playerHealth.current > 0)
+		{
+			const int fireballHits = ai::updateSummonedFireballs(summonedFireballs,
+				deltaTime, playerGroundPosition, playerColliderWidth,
+				playerColliderHeight, playerHealth, fireballCanOccupy);
+			for (int hit = 0; hit < fireballHits; ++hit)
+			{
+				evaluationLogger.recordCombat(evaluationTimeSeconds,
+					"Goblin Caster", "hit");
+				std::cout << "Goblin Caster hit the Player for "
+					<< ai::summonedCasterDamage << " damage.\n";
+			}
+			for (const ai::SummonedFireball& fireball : summonedFireballs)
+			{
+				if (!fireball.active && !fireball.hitPlayer)
+					evaluationLogger.recordCombat(evaluationTimeSeconds,
+						"Goblin Caster", "miss");
+			}
+		}
+		summonedFireballs.erase(std::remove_if(summonedFireballs.begin(),
+			summonedFireballs.end(), [](const ai::SummonedFireball& fireball)
+			{ return !fireball.active; }), summonedFireballs.end());
 
 		archerAnimationTime += deltaTime;
 		const float archerFps = archerIsWalking && !archerAttackUpdate.animationActive
@@ -1576,6 +1921,32 @@ int main()
 		cameraCenter.y = std::clamp(cameraCenter.y, viewSize.y / 2.f,
 			dungeonWorldHeight - viewSize.y / 2.f);
 		camera.setCenter(cameraCenter);
+		if (traceOgreFrames)
+		{
+			const ai::OgreFrameSample sample{
+				ogreContext.enemyPosition,
+				enemies[2].sprite.getPosition(),
+				cameraCenter
+			};
+			if (!hasPreviousOgreFrame)
+				std::clog << "OGRE_FRAME_HEADER,time_s,action_id,facing_row,frame,"
+					"ground_dx,ground_dy,sprite_dx,sprite_dy,camera_dx,camera_dy,"
+					"screen_dx,screen_dy (world units)\n";
+			if (hasPreviousOgreFrame)
+			{
+				const ai::OgreFrameMotion motion = ai::measureOgreFrameMotion(
+					previousOgreFrame, sample);
+				std::clog << "OGRE_FRAME," << evaluationTimeSeconds << ','
+					<< static_cast<int>(ogreContext.currentAction) << ','
+					<< ogreLocomotion.facingRow << ',' << ogreRenderedFrame << ','
+					<< motion.groundDelta.x << ',' << motion.groundDelta.y << ','
+					<< motion.spriteDelta.x << ',' << motion.spriteDelta.y << ','
+					<< motion.cameraDelta.x << ',' << motion.cameraDelta.y << ','
+					<< motion.screenDelta.x << ',' << motion.screenDelta.y << '\n';
+			}
+			previousOgreFrame = sample;
+			hasPreviousOgreFrame = true;
+		}
 		window.setView(camera);
 
 		window.clear();
@@ -1622,8 +1993,9 @@ int main()
 		{
 			if (!ai::shouldRenderEnemy(enemyHealth[i]))
 				continue;
-			const float enemyGroundY = enemies[i].sprite.getTransform().transformPoint(
-				{ playerFrameSize / 2.f, skeletonFootYInFrame }).y;
+			const float enemyGroundY = i == 2 ? ogreContext.enemyPosition.y :
+				enemies[i].sprite.getTransform().transformPoint(
+					{ playerFrameSize / 2.f, skeletonFootYInFrame }).y;
 			depthItems.push_back({ &enemies[i].sprite, enemyGroundY });
 		}
 		for (std::size_t i = 0; i < summonedGoblinSprites.size(); ++i)
@@ -1639,6 +2011,32 @@ int main()
 			});
 		for (const DepthItem& item : depthItems)
 			window.draw(*item.sprite);
+		if (summonedGoblinSprites.size() == 3 && summonedCasterState.charging &&
+			ai::shouldRenderEnemy(summonedGoblinHealth[2]))
+		{
+			const int sourceX = static_cast<int>(std::lround(
+				summonedCasterState.chargeFrame * 409.6f));
+			sf::Sprite chargeVisual(goblinChargeTexture,
+				sf::IntRect({ sourceX, 512 }, { 410, 1024 }));
+			chargeVisual.setOrigin({ 205.f, 1024.f });
+			chargeVisual.setScale({ 0.28f, 0.14f });
+			chargeVisual.setPosition(summonedGoblinGround[2]);
+			window.draw(chargeVisual);
+		}
+		for (const ai::SummonedFireball& fireball : summonedFireballs)
+		{
+			const int frame = static_cast<int>(fireball.elapsed * 12.f) % 5;
+			const int sourceX = static_cast<int>(std::lround(frame * 409.6f));
+			sf::Sprite fireballSprite(fireballTexture,
+				sf::IntRect({ sourceX, 768 }, { 410, 512 }));
+			fireballSprite.setOrigin({ 205.f, 256.f });
+			fireballSprite.setScale({ 0.13f, 0.13f });
+			fireballSprite.setPosition(fireball.position);
+			const float angle = std::atan2(fireball.velocity.y, fireball.velocity.x) *
+				180.f / 3.1415926535f;
+			fireballSprite.setRotation(sf::degrees(angle));
+			window.draw(fireballSprite);
+		}
 		for (std::size_t i = 0; i < enemies.size(); ++i)
 		{
 			if (!ai::shouldRenderEnemy(enemyHealth[i]))
@@ -1647,8 +2045,10 @@ int main()
 			const float barHeight = 7.f;
 			const sf::Vector2f barAnchor = enemies[i].sprite.getTransform().transformPoint(
 				{ playerFrameSize / 2.f, 52.f });
-			const sf::Vector2f barPosition{ barAnchor.x - barWidth / 2.f,
-				barAnchor.y - 14.f };
+			const sf::Vector2f barPosition = i == 2
+				? sf::Vector2f{ ogreContext.enemyPosition.x - barWidth / 2.f,
+					ogreContext.enemyPosition.y - 215.f }
+				: sf::Vector2f{ barAnchor.x - barWidth / 2.f, barAnchor.y - 14.f };
 			enemyHealthBackgrounds[i].setSize({ barWidth, barHeight });
 			enemyHealthBackgrounds[i].setPosition(barPosition);
 			enemyHealthBars[i].setSize({ barWidth * enemyHealth[i].current /
@@ -1664,7 +2064,7 @@ int main()
 			sf::RectangleShape background({ 30.f, 5.f });
 			background.setFillColor(sf::Color(40, 20, 20));
 			background.setPosition({ summonedGoblinGround[i].x - 15.f,
-				summonedGoblinGround[i].y - 140.f * summonedGoblinScale });
+				summonedGoblinGround[i].y - (i == 2 ? 150.f : 140.f * summonedGoblinScale) });
 			sf::RectangleShape bar({ 30.f * summonedGoblinHealth[i].current /
 				static_cast<float>(summonedGoblinHealth[i].maximum), 5.f });
 			bar.setFillColor(sf::Color(210, 55, 50));

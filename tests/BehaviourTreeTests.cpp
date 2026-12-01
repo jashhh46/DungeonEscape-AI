@@ -21,6 +21,7 @@
 #include "ai/enemies/SkeletonCombat.hpp"
 #include "ai/enemies/SkeletonDecision.hpp"
 #include "ai/enemies/SkeletonPathfinding.hpp"
+#include "ai/enemies/SummonedGoblinAI.hpp"
 
 #include <algorithm>
 #include <array>
@@ -751,6 +752,64 @@ namespace
         expect(!attack.walking && !recovery.walking && recovery.frame == 0 &&
                recovery.facingRow == 1,
                "Ogre attack and Recovery remain stationary, then restart idle cleanly");
+        const ai::OgreLocomotionFrame settledIdle = ai::updateOgreLocomotion(
+            state, 0.f, 0.f, 2.f, false, 3.f, 8.f);
+        expect(settledIdle.frame == 0 && !settledIdle.walking,
+               "Ogre idle keeps a stable source pose instead of alternating vertically offset duplicates");
+
+        constexpr float groundY = 900.f;
+        constexpr float scale = 1.05f;
+        float oldLowestFoot = 10000.f;
+        float oldHighestFoot = -10000.f;
+        bool alignedEveryFrame = true;
+        for (int frame = 0; frame < ai::ogreLocomotionFrameCount; ++frame)
+        {
+            const float visibleFoot = ai::ogreVisibleFootRow(false, false, frame);
+            const float oldRenderedFoot = groundY - (244.f - 128.f) * scale +
+                (visibleFoot - 128.f) * scale;
+            oldLowestFoot = std::min(oldLowestFoot, oldRenderedFoot);
+            oldHighestFoot = std::max(oldHighestFoot, oldRenderedFoot);
+            const sf::Vector2f alignedPosition = ai::ogreSpritePositionForGround(
+                { 200.f, groundY }, scale, false, false, frame);
+            const float alignedFoot = alignedPosition.y +
+                (visibleFoot - 128.f) * scale;
+            alignedEveryFrame = alignedEveryFrame &&
+                std::abs(alignedFoot - groundY) < 0.001f;
+        }
+        expect(std::abs((oldHighestFoot - oldLowestFoot) - 4.2f) < 0.01f,
+               "Measured Ogre idle-sheet padding caused a 4.2-pixel screen-space foot jump at 1.05 scale");
+        const float attackBottom = ai::ogreVisibleFootRow(true, false, 2);
+        const float walkBottom = ai::ogreVisibleFootRow(false, true, 1);
+        const sf::Vector2f attackPosition = ai::ogreSpritePositionForGround(
+            { 200.f, groundY }, scale, true, false, 2);
+        const sf::Vector2f walkPosition = ai::ogreSpritePositionForGround(
+            { 200.f, groundY }, scale, false, true, 1);
+        alignedEveryFrame = alignedEveryFrame &&
+            std::abs(attackPosition.y + (attackBottom - 128.f) * scale - groundY) < 0.001f &&
+            std::abs(walkPosition.y + (walkBottom - 128.f) * scale - groundY) < 0.001f;
+        expect(alignedEveryFrame,
+               "Idle, walk and attack frames keep the visible Ogre feet on the same world/screen ground point");
+
+        const sf::Vector2f fixedGround{ 320.f, 480.f };
+        const ai::OgreFrameSample previousFrame{ fixedGround,
+            ai::ogreSpritePositionForGround(fixedGround, scale, false, false, 0),
+            { 100.f, 100.f } };
+        const ai::OgreFrameSample nextFrame{ fixedGround,
+            ai::ogreSpritePositionForGround(fixedGround, scale, false, false,
+                settledIdle.frame),
+            { 100.f, 103.f } };
+        const ai::OgreFrameMotion idleMotion = ai::measureOgreFrameMotion(
+            previousFrame, nextFrame);
+        expect(idleMotion.groundDelta == sf::Vector2f{} &&
+               idleMotion.spriteDelta == sf::Vector2f{} &&
+               idleMotion.cameraDelta.y == 3.f &&
+               idleMotion.screenDelta.y == -3.f,
+               "Frame trace separates stationary world/sprite positions from camera-follow movement");
+        const float discardedIdlePoseDelta =
+            ai::ogreSpritePositionForGround(fixedGround, scale, false, false, 2).y -
+            ai::ogreSpritePositionForGround(fixedGround, scale, false, false, 0).y;
+        expect(std::abs(discardedIdlePoseDelta + 4.2f) < 0.01f,
+               "Measured duplicate Ogre idle poses differ by 4.2 screen pixels at the configured scale");
     }
 
     void testOgreSummoning()
@@ -857,10 +916,15 @@ namespace
                    layout.size.x == layout.size.y,
                    "Circle is sized from and covers the Ogre and all three Goblin ground positions");
             std::array<ai::EnemyHealth, 3> spawned{
-                ai::EnemyHealth{ 3 }, ai::EnemyHealth{ 3 }, ai::EnemyHealth{ 3 } };
+                ai::EnemyHealth{ ai::summonedGoblinHealth },
+                ai::EnemyHealth{ ai::summonedGoblinHealth },
+                ai::EnemyHealth{ ai::summonedGoblinHealth } };
             expect(std::all_of(spawned.begin(), spawned.end(),
-                       [](const ai::EnemyHealth& goblin) { return goblin.current == 3; }),
-                   "Real summon completion creates exactly three 3-HP Goblins");
+                       [](const ai::EnemyHealth& goblin)
+                       {
+                           return goblin.maximum == 30 && goblin.current == 30;
+                       }),
+                   "Real summon completion creates three independent 30-HP Goblins");
             ai::completeOgreSummon(sequenceSummon);
         }
         expect(!sequenceSummon.sequenceActive && sequenceSummon.completed &&
@@ -1028,29 +1092,111 @@ namespace
                playerStart.x + boundaryStoppedPush.x <= 260.f,
                "Knockback stops at the dungeon boundary instead of forcing the Player through");
 
-        ai::EnemyHealth goblin{ ai::summonedGoblinHealth };
-        ai::PlayerAttackUpdate hit;
-        hit.damageFrame = true;
-        hit.facingRow = 3;
-        expect(ai::applyPlayerAttackDamage(hit, goblin, { 0.f, 30.f }, 48.f,
-                   28.f, { 35.f, 30.f }, 22.f, 14.f, true) && goblin.current == 0 &&
-               !ai::shouldRenderEnemy(goblin),
-               "One Player hit defeats a 3-HP Goblin and hides its sprite and bar");
-        expect(!ai::applyPlayerAttackDamage(hit, goblin, { 0.f, 30.f }, 48.f,
-                   28.f, { 35.f, 30.f }, 22.f, 14.f, true),
-               "Defeated summoned Goblins cannot receive more damage");
+        std::array<ai::EnemyHealth, 3> goblins{
+            ai::EnemyHealth{ ai::summonedGoblinHealth },
+            ai::EnemyHealth{ ai::summonedGoblinHealth },
+            ai::EnemyHealth{ ai::summonedGoblinHealth }
+        };
+        const std::array<sf::Vector2f, 3> goblinGround{
+            sf::Vector2f{ 35.f, 30.f }, sf::Vector2f{ 50.f, 30.f },
+            sf::Vector2f{ 65.f, 30.f }
+        };
+        ai::PlayerAttackState goblinAttackState;
+        ai::pressPlayerAttack(goblinAttackState, 3);
+        const ai::PlayerAttackUpdate firstSwing =
+            ai::updatePlayerAttack(goblinAttackState, 0.25f);
+        const ai::PlayerAttackUpdate laterFrame =
+            ai::updatePlayerAttack(goblinAttackState, 0.01f);
+        expect(firstSwing.damageFrame && !laterFrame.damageFrame,
+               "One Player swing produces only one Goblin damage frame");
+
+        bool blockedHitMissed = true;
+        for (std::size_t i = 0; i < goblins.size(); ++i)
+        {
+            blockedHitMissed = blockedHitMissed &&
+                !ai::applyPlayerAttackDamage(firstSwing, goblins[i], { 0.f, 30.f },
+                    48.f, 28.f, goblinGround[i], 22.f, 14.f, false);
+        }
+        expect(blockedHitMissed && std::all_of(goblins.begin(), goblins.end(),
+                   [](const ai::EnemyHealth& goblin) { return goblin.current == 30; }),
+               "Blocked attacks leave all summoned Goblins at 30 HP");
+        bool missedHitIgnored = true;
+        for (std::size_t i = 0; i < goblins.size(); ++i)
+        {
+            missedHitIgnored = missedHitIgnored &&
+                !ai::applyPlayerAttackDamage(firstSwing, goblins[i], { -200.f, 30.f },
+                    48.f, 28.f, goblinGround[i], 22.f, 14.f, true);
+        }
+        expect(missedHitIgnored && std::all_of(goblins.begin(), goblins.end(),
+                   [](const ai::EnemyHealth& goblin) { return goblin.current == 30; }),
+               "Out-of-range missed attacks leave all summoned Goblins at 30 HP");
+
+        bool firstHitAppliedToAll = true;
+        for (std::size_t i = 0; i < goblins.size(); ++i)
+        {
+            firstHitAppliedToAll = firstHitAppliedToAll &&
+                ai::applyPlayerAttackDamage(firstSwing, goblins[i], { 0.f, 30.f },
+                    48.f, 28.f, goblinGround[i], 22.f, 14.f, true);
+        }
+        expect(firstHitAppliedToAll && std::all_of(goblins.begin(), goblins.end(),
+                   [](const ai::EnemyHealth& goblin)
+                   {
+                       return goblin.maximum == 30 && goblin.current == 15 &&
+                           !goblin.isDefeated() && ai::shouldRenderEnemy(goblin);
+                   }),
+               "One successful Player swing leaves each Goblin alive at 15 HP");
+        for (std::size_t i = 0; i < goblins.size(); ++i)
+            expect(!ai::applyPlayerAttackDamage(laterFrame, goblins[i], { 0.f, 30.f },
+                       48.f, 28.f, goblinGround[i], 22.f, 14.f, true) &&
+                   goblins[i].current == 15,
+                   "A later frame in the same swing cannot hit a Goblin again");
+
+        ai::updatePlayerAttack(goblinAttackState, 0.3f);
+        ai::releasePlayerAttack(goblinAttackState);
+        ai::pressPlayerAttack(goblinAttackState, 3);
+        const ai::PlayerAttackUpdate secondSwing =
+            ai::updatePlayerAttack(goblinAttackState, 0.25f);
+        const bool firstGoblinDefeated = ai::applyPlayerAttackDamage(secondSwing,
+            goblins[0], { 0.f, 30.f }, 48.f, 28.f, goblinGround[0], 22.f, 14.f, true);
+        expect(secondSwing.damageFrame && firstGoblinDefeated &&
+               goblins[0].current == 0 && !ai::shouldRenderEnemy(goblins[0]) &&
+               goblins[1].current == 15 && goblins[2].current == 15,
+               "A second successful swing defeats only the Goblin it hits");
+        expect(!ai::applyPlayerAttackDamage(secondSwing, goblins[0], { 0.f, 30.f },
+                   48.f, 28.f, goblinGround[0], 22.f, 14.f, true),
+               "A defeated summoned Goblin cannot receive more damage");
+        const bool otherGoblinsDefeated =
+            ai::applyPlayerAttackDamage(secondSwing, goblins[1], { 0.f, 30.f },
+                48.f, 28.f, goblinGround[1], 22.f, 14.f, true) &&
+            ai::applyPlayerAttackDamage(secondSwing, goblins[2], { 0.f, 30.f },
+                48.f, 28.f, goblinGround[2], 22.f, 14.f, true);
+        expect(otherGoblinsDefeated && std::all_of(goblins.begin(), goblins.end(),
+                   [](const ai::EnemyHealth& goblin) { return goblin.isDefeated(); }),
+               "Each independent summoned Goblin disappears on its second successful hit");
 
         ai::PlayerHealth player;
         std::array<ai::EnemyHealth, 3> original{
             ai::EnemyHealth{ 0 }, ai::EnemyHealth{ 0 }, ai::EnemyHealth{ 0 } };
         std::array<ai::EnemyHealth, 3> summons{
-            ai::EnemyHealth{ 0 }, ai::EnemyHealth{ 0 }, ai::EnemyHealth{ 0 } };
+            ai::EnemyHealth{ ai::summonedGoblinHealth },
+            ai::EnemyHealth{ ai::summonedGoblinHealth },
+            ai::EnemyHealth{ ai::summonedGoblinHealth } };
         ai::GameSessionState session;
-        summons[0] = ai::EnemyHealth{ 3 };
         session.update(player, original, summons);
         expect(!session.victory,
                "Victory waits for every living summoned Goblin to be defeated");
         summons[0].current = 0;
+        summons[1].current = 0;
+        session.update(player, original, summons);
+        expect(!session.victory,
+               "Victory waits while any summoned Goblin remains at 30 or 15 HP");
+        summons[2].takeDamage(15);
+        expect(summons[2].current == 15,
+               "A summoned Goblin can remain alive at 15 HP during the victory check");
+        session.update(player, original, summons);
+        expect(!session.victory,
+               "A surviving 15-HP Goblin prevents victory");
+        summons[2].takeDamage(15);
         session.update(player, original, summons);
         expect(session.victory,
                "Victory activates after the original enemies and all summons are defeated");
@@ -1061,7 +1207,18 @@ namespace
                std::all_of(summons.begin(), summons.end(),
                    [](const ai::EnemyHealth& enemy) { return enemy.isDefeated(); }) &&
                !session.victory && !summon.completed,
-               "Restart restores originals and clears summoned Goblin health and session victory");
+               "Restart removes old summons and clears session victory");
+        const std::array<ai::EnemyHealth, 3> freshSummons{
+            ai::EnemyHealth{ ai::summonedGoblinHealth },
+            ai::EnemyHealth{ ai::summonedGoblinHealth },
+            ai::EnemyHealth{ ai::summonedGoblinHealth }
+        };
+        expect(std::all_of(freshSummons.begin(), freshSummons.end(),
+                   [](const ai::EnemyHealth& enemy)
+                   {
+                       return enemy.maximum == 30 && enemy.current == 30;
+                   }),
+               "Newly summoned Goblins after restart each begin at 30 HP");
         ai::resetOgrePhase(phase, context);
         ai::OgreSummonState resetSummon;
         expect(context.moveSpeed == 65.f && context.detectionRange == 450.f &&
@@ -1119,6 +1276,9 @@ namespace
                "Ogre Chase movement uses 65 units per second and delta time");
         expect(moveState.path == originalPath && moveState.destination == ai::GridCell{ 5, 3 },
                "Ogre keeps its path while the Player remains in the same destination cell");
+        expect(ai::ogreNavigationGroundOffset == tileSize / 2.f &&
+               moveState.nextWaypoint == 1,
+               "Ogre path targets tile centres and skips the redundant start-cell waypoint");
 
         const sf::Vector2f beforeAttackStop = mover.enemyPosition;
         const std::size_t waypointBeforeStop = moveState.nextWaypoint;
@@ -1138,15 +1298,18 @@ namespace
 
         const float beforeStableRunX = mover.enemyPosition.x;
         bool stableDirection = true;
+        float maximumMeasuredStep = 0.f;
         for (int frame = 0; frame < 10; ++frame)
         {
             const sf::Vector2f movement = ai::followOgrePath(mover, moveState,
                 0.05f, grid, tileSize, cellWalkable, canOccupy);
             stableDirection = stableDirection && movement.x >= 0.f && movement.y == 0.f;
+            maximumMeasuredStep = std::max(maximumMeasuredStep,
+                std::sqrt(movement.x * movement.x + movement.y * movement.y));
         }
         expect(stableDirection && mover.enemyPosition.x >= beforeStableRunX &&
-               moveState.path == originalPath,
-               "Ogre follows a cached waypoint without oscillation on a stable target tile");
+               moveState.path == originalPath && maximumMeasuredStep <= 65.f * 0.05f + 0.001f,
+               "Ogre follows a cached waypoint without oscillation or exceeding its frame movement step");
 
         auto obstacleGrid = makeGrid();
         obstacleGrid[3][3] = 1;
@@ -1189,8 +1352,11 @@ namespace
         expect(!obstacleState.pathFailed && ai::isPathValid(obstacleState.path, obstacleWalkable) &&
                routeAvoidsBlock,
                "Ogre A* routes around a blocking obstacle with its foot-sized clearance");
+        const float obstacleAttackDistance = ai::ogreDistance(obstacleChase);
         expect(obstacleCanOccupy(obstacleChase.enemyPosition) &&
-               std::abs(ai::ogreDistance(obstacleChase) - obstacleChase.attackRange) < 1.f,
+               obstacleAttackDistance <= obstacleChase.attackRange &&
+               obstacleAttackDistance >= obstacleChase.attackRange -
+                   ai::ogreAttackMovementInset - 0.1f,
                "Ogre reaches attack distance without crossing the obstacle or the Player");
 
         auto dungeon = std::array<std::array<int, 28>, 16>{};
@@ -1892,6 +2058,238 @@ namespace
                "Skeleton clears its path and stops when Chase is no longer selected");
     }
 
+    void testSummonedGoblinAI()
+    {
+        ai::BehaviourTree meleeTree;
+        ai::buildSummonedMeleeGoblinTree(meleeTree);
+        ai::EnemyContext melee;
+        melee.detectionRange = ai::summonedGoblinDetectionRange;
+        melee.enemyPosition = { 100.f, 100.f };
+        melee.playerPosition = { 140.f, 100.f };
+        melee.hasLineOfSight = true;
+        ai::updateSummonedGoblinVisibility(melee);
+        meleeTree.tick(melee, 0.016f);
+        expect(melee.currentAction == ai::EnemyContext::Action::Attack,
+            "Melee Goblin chooses Attack inside 55 units with clear sight");
+        melee.playerPosition = { 200.f, 100.f };
+        ai::updateSummonedGoblinVisibility(melee);
+        meleeTree.tick(melee, 0.016f);
+        expect(melee.currentAction == ai::EnemyContext::Action::Chase,
+            "Melee Goblin chooses Chase beyond melee range while detected");
+        melee.playerPosition = { 900.f, 100.f };
+        ai::updateSummonedGoblinVisibility(melee);
+        meleeTree.tick(melee, 0.016f);
+        expect(melee.currentAction == ai::EnemyContext::Action::Idle,
+            "Melee Goblin chooses Idle outside detection range");
+
+        std::vector<std::vector<int>> grid(3, std::vector<int>(5, 0));
+        ai::EnemyContext chaser;
+        chaser.enemyPosition = { 192.f, 104.f };
+        chaser.playerPosition = { 448.f, 104.f };
+        chaser.currentAction = ai::EnemyContext::Action::Chase;
+        chaser.moveSpeed = ai::summonedMeleeGoblinSpeed;
+        chaser.attackRange = ai::summonedMeleeGoblinRange;
+        ai::SkeletonPathState meleePath;
+        const auto cellClear = [&](ai::GridCell cell)
+        {
+            return cell.column >= 0 && cell.column < 5 && cell.row >= 0 &&
+                cell.row < 3 && grid[cell.row][cell.column] == 0;
+        };
+        const auto moved = ai::followSkeletonPath(chaser, meleePath, 0.25f,
+            grid, 128.f, cellClear, [](sf::Vector2f) { return true; }, 104.f);
+        expect(std::abs(moved.x - 52.5f) < 0.01f && moved.y == 0.f &&
+               std::abs(chaser.moveSpeed - 210.f) < 0.01f,
+            "Melee Goblin uses A* waypoints and frame-rate independent 210-unit speed");
+
+        ai::PlayerHealth meleePlayer;
+        ai::SummonedMeleeAttackState meleeAttack;
+        ai::EnemyContext attacker;
+        attacker.enemyPosition = { 100.f, 100.f };
+        attacker.playerPosition = { 140.f, 100.f };
+        attacker.hasLineOfSight = true;
+        const auto clear = [](sf::Vector2f) { return true; };
+        const auto begin = ai::updateSummonedMeleeAttack(
+            meleeAttack, true, attacker, meleePlayer, 0.f, clear);
+        const auto impact = ai::updateSummonedMeleeAttack(
+            meleeAttack, true, attacker, meleePlayer, 0.3f, clear);
+        expect(begin.started && impact.damageApplied && meleePlayer.current == 95,
+            "Melee Goblin applies one 5-HP hit on its third attack frame");
+        const auto repeated = ai::updateSummonedMeleeAttack(
+            meleeAttack, true, attacker, meleePlayer, 0.1f, clear);
+        expect(!repeated.damageApplied && meleePlayer.current == 95,
+            "One melee animation cannot damage Player more than once");
+
+        ai::BehaviourTree casterTree;
+        ai::buildSummonedCasterTree(casterTree);
+        ai::EnemyContext caster;
+        caster.detectionRange = ai::summonedCasterDetectionRange;
+        caster.enemyPosition = { 100.f, 100.f };
+        const auto chooseCaster = [&](sf::Vector2f playerPosition, bool lineOfSight)
+        {
+            caster.playerPosition = playerPosition;
+            caster.hasLineOfSight = lineOfSight;
+            ai::updateSummonedGoblinVisibility(caster);
+            casterTree.tick(caster, 0.016f);
+            return caster.currentAction;
+        };
+        expect(chooseCaster({ 200.f, 100.f }, true) == ai::EnemyContext::Action::Retreat,
+            "Goblin Caster retreats inside 150 units");
+        expect(chooseCaster({ 400.f, 100.f }, true) == ai::EnemyContext::Action::RangedAttack,
+            "Goblin Caster selects FireballAttack at preferred range with line of sight");
+        expect(chooseCaster({ 400.f, 100.f }, false) == ai::EnemyContext::Action::Reposition,
+            "Goblin Caster repositions when an obstacle blocks a preferred-range shot");
+        expect(chooseCaster({ 800.f, 100.f }, true) == ai::EnemyContext::Action::Approach,
+            "Goblin Caster approaches beyond 650 units while detected");
+        expect(chooseCaster({ 900.f, 100.f }, true) == ai::EnemyContext::Action::Idle,
+            "Goblin Caster idles outside detection range");
+        expect(chooseCaster({ 250.f, 100.f }, true) == ai::EnemyContext::Action::RangedAttack &&
+               chooseCaster({ 750.f, 100.f }, true) == ai::EnemyContext::Action::RangedAttack,
+            "Goblin Caster attacks at both inclusive 150- and 650-unit range boundaries");
+        expect(chooseCaster({ 760.f, 100.f }, true) == ai::EnemyContext::Action::RangedAttack &&
+               chooseCaster({ 761.f, 100.f }, true) == ai::EnemyContext::Action::Approach,
+            "Caster range hysteresis prevents action flicker at the upper firing boundary");
+        expect(chooseCaster({ 245.f, 100.f }, true) == ai::EnemyContext::Action::Retreat &&
+               chooseCaster({ 260.f, 100.f }, true) == ai::EnemyContext::Action::Retreat &&
+               chooseCaster({ 266.f, 100.f }, true) == ai::EnemyContext::Action::RangedAttack,
+            "Caster retreat hysteresis provides a small stable transition band");
+        caster.currentAction = ai::EnemyContext::Action::Idle;
+        expect(chooseCaster({ 800.f, 100.f }, true) == ai::EnemyContext::Action::Approach &&
+               chooseCaster({ 740.f, 100.f }, true) == ai::EnemyContext::Action::Approach &&
+               chooseCaster({ 735.f, 100.f }, true) == ai::EnemyContext::Action::RangedAttack,
+            "Caster Approach holds until it enters the inner edge of its shooting band");
+
+        std::vector<std::vector<int>> casterGrid(4, std::vector<int>(8, 0));
+        ai::EnemyContext casterMover;
+        casterMover.enemyPosition = { 192.f, 360.f };
+        casterMover.playerPosition = { 850.f, 360.f };
+        casterMover.currentAction = ai::EnemyContext::Action::Approach;
+        casterMover.moveSpeed = ai::summonedCasterSpeed;
+        ai::ArcherPathState casterPath;
+        std::uint64_t casterSearches = 0;
+        const auto casterCellClear = [&](ai::GridCell cell)
+        {
+            return cell.column >= 0 && cell.column < 8 && cell.row >= 0 &&
+                cell.row < 4 && casterGrid[cell.row][cell.column] == 0;
+        };
+        const sf::Vector2f casterMovement = ai::moveArcher(casterMover,
+            casterPath, 0.1f, casterGrid, 128.f, casterCellClear,
+            [](sf::Vector2f) { return true; },
+            [](sf::Vector2f, sf::Vector2f) { return true; },
+            [&](bool, std::uint64_t) { ++casterSearches; },
+            ai::ArcherMovementSettings{ 180.f, 430.f, 300.f,
+                ai::summonedCasterAttackMinimum, ai::summonedCasterAttackMaximum,
+                ai::summonedCasterDesiredDistance });
+        expect(std::abs(casterMovement.x - 14.5f) < 0.01f &&
+               casterMovement.y == 0.f && casterSearches > 0,
+            "Goblin Caster approaches through its A* path at 145 units per second");
+
+        ai::SummonedCasterState casterAttackState;
+        const auto chargeStart = ai::updateSummonedCasterAttack(casterAttackState, true, 0.1f);
+        const auto chargeMiddle = ai::updateSummonedCasterAttack(casterAttackState, true, 0.3f);
+        const auto release = ai::updateSummonedCasterAttack(casterAttackState, true, 0.05f);
+        const auto chargeFinish = ai::updateSummonedCasterAttack(casterAttackState, true, 0.15f);
+        expect(chargeStart.charging && chargeMiddle.charging && release.released &&
+               release.charging && release.attackFrame == 2 &&
+               !chargeFinish.charging && !chargeFinish.released &&
+               chargeFinish.attackFrame == 3 && casterAttackState.cooldownRemaining > 1.3f,
+            "Caster releases once on the visible spell-burst frame during its 0.6-second charge");
+        expect(chargeStart.chargeFrame <= 2 && chargeMiddle.chargeFrame <= 2 &&
+               release.chargeFrame <= 2 && chargeFinish.chargeFrame <= 2,
+            "Charge visuals use early level-up frames without its LEVEL UP text frame");
+        const auto cooldownWait = ai::updateSummonedCasterAttack(
+            casterAttackState, true, 1.49f);
+        const auto nextCharge = ai::updateSummonedCasterAttack(
+            casterAttackState, true, 0.02f);
+        expect(!cooldownWait.charging && nextCharge.charging,
+            "Caster does not begin another charge before its 2-second fire interval");
+
+        ai::SummonedCasterHurtState casterHurt;
+        ai::beginSummonedCasterHurt(casterHurt, { 100.f, 100.f }, { 180.f, 100.f });
+        const int hurtStartFrame = ai::updateSummonedCasterHurt(casterHurt, 0.1f);
+        const int hurtFollowupFrame = ai::updateSummonedCasterHurt(casterHurt, 0.1f);
+        const int hurtFinishedFrame = ai::updateSummonedCasterHurt(casterHurt, 0.16f);
+        expect(casterHurt.facingRow == 3 && hurtStartFrame == 1 &&
+               hurtFollowupFrame == 2 && hurtFinishedFrame == 0 && !casterHurt.active,
+            "Successful Caster hits play a short directional recoil and hurt pose");
+        ai::SummonedCasterHurtState upwardHurt;
+        ai::beginSummonedCasterHurt(upwardHurt, { 100.f, 100.f }, { 100.f, 20.f });
+        expect(upwardHurt.facingRow == 1,
+            "Caster hurt animation uses the supplied up-facing row when Player hits from above");
+
+        ai::EnemyHealth casterHealth{ ai::summonedGoblinHealth };
+        const ai::PlayerAttackUpdate hitFrame{ true, 2, 3, true };
+        expect(ai::applyPlayerAttackDamage(hitFrame, casterHealth,
+                   { 100.f, 100.f }, 22.f, 14.f, { 150.f, 100.f }, 22.f, 14.f, true) &&
+               casterHealth.current == 15,
+            "A confirmed Player hit leaves the 30-HP Goblin Caster at 15 HP");
+        ai::beginSummonedCasterHurt(casterHurt, { 150.f, 100.f }, { 100.f, 100.f });
+        expect(casterHurt.facingRow == 2 &&
+               ai::applyPlayerAttackDamage(hitFrame, casterHealth,
+                   { 100.f, 100.f }, 22.f, 14.f, { 150.f, 100.f }, 22.f, 14.f, true) &&
+               casterHealth.isDefeated(),
+            "A second successful Player attack defeats the Caster without changing its 30-HP rule");
+
+        ai::SummonedCasterState interruptedCast;
+        ai::updateSummonedCasterAttack(interruptedCast, true, 0.1f);
+        const auto interrupted = ai::updateSummonedCasterAttack(
+            interruptedCast, false, 0.016f);
+        expect(!interrupted.charging && !interrupted.released &&
+               !interruptedCast.charging && !interruptedCast.projectileReleased,
+            "A Caster hit can interrupt charging without releasing a hidden fireball");
+        const sf::Vector2f velocity = ai::makeSummonedFireballVelocity(
+            { 10.f, 10.f }, { 110.f, 10.f });
+        expect(std::abs(velocity.x - 450.f) < 0.01f && velocity.y == 0.f,
+            "Released fireball travels at 450 units per second toward its locked aim point");
+
+        ai::SummonedPlayerVelocityState playerVelocity;
+        expect(!ai::updateSummonedPlayerVelocity(playerVelocity, { 100.f, 100.f }, 0.016f) &&
+               ai::updateSummonedPlayerVelocity(playerVelocity, { 104.f, 100.f }, 0.016f),
+            "Player velocity is estimated from consecutive gameplay ground positions");
+        const sf::Vector2f predicted = ai::predictSummonedPlayerPosition(
+            { 100.f, 100.f }, { 550.f, 100.f }, { 0.f, 200.f }, true);
+        expect(predicted == sf::Vector2f{ 550.f, 170.f } &&
+               ai::predictSummonedPlayerPosition({ 100.f, 100.f },
+                   { 550.f, 100.f }, { 0.f, 200.f }, false) ==
+                   sf::Vector2f{ 550.f, 100.f },
+            "Predictive aim leads by a bounded 0.35 seconds and falls back when velocity is unavailable");
+        ai::SummonedPlayerVelocityState unreliableVelocity;
+        ai::updateSummonedPlayerVelocity(unreliableVelocity, { 0.f, 0.f }, 0.016f);
+        expect(!ai::updateSummonedPlayerVelocity(unreliableVelocity,
+                   { 100.f, 0.f }, 0.016f) && !unreliableVelocity.reliable,
+            "Teleport-sized Player displacement is rejected as an unreliable aim sample");
+
+        ai::PlayerHealth fireballPlayer;
+        std::vector<ai::SummonedFireball> fireballs{
+            { { 0.f, 90.f }, { 450.f, 0.f }, 2.f, 0.f, true, false } };
+        const int fireballHits = ai::updateSummonedFireballs(fireballs, 0.2f,
+            { 60.f, 100.f }, 40.f, 30.f, fireballPlayer, clear);
+        expect(fireballHits == 1 && fireballPlayer.current == 94 &&
+               fireballs[0].hitPlayer && !fireballs[0].active,
+            "Fireball collision deals 6 damage once and consumes the projectile");
+        expect(ai::updateSummonedFireballs(fireballs, 0.2f,
+                   { 60.f, 100.f }, 40.f, 30.f, fireballPlayer, clear) == 0 &&
+               fireballPlayer.current == 94,
+            "A spent fireball cannot damage the Player a second time");
+        ai::PlayerHealth blockedPlayer;
+        std::vector<ai::SummonedFireball> blockedFireballs{
+            { { 0.f, 90.f }, { 450.f, 0.f }, 2.f, 0.f, true, false } };
+        const int blockedHits = ai::updateSummonedFireballs(blockedFireballs, 0.2f,
+            { 60.f, 100.f }, 40.f, 30.f, blockedPlayer,
+            [](sf::Vector2f) { return false; });
+        expect(blockedHits == 0 && blockedPlayer.current == 100 &&
+               !blockedFireballs[0].active,
+            "Dungeon collision removes fireballs before they can pass through a wall");
+        ai::PlayerHealth thinWallPlayer;
+        std::vector<ai::SummonedFireball> thinWallFireball{
+            { { 0.f, 90.f }, { 450.f, 0.f }, 2.f, 0.f, true, false } };
+        const int thinWallHits = ai::updateSummonedFireballs(thinWallFireball, 0.2f,
+            { 60.f, 100.f }, 40.f, 30.f, thinWallPlayer,
+            [](sf::Vector2f position) { return position.x < 20.f; });
+        expect(thinWallHits == 0 && thinWallPlayer.current == 100 &&
+               !thinWallFireball[0].active,
+            "Sub-stepped fireball collision stops at a thin blocking obstacle");
+    }
+
     void testEvaluationLogger()
     {
         const auto stamp = std::chrono::high_resolution_clock::now().time_since_epoch().count();
@@ -2049,6 +2447,7 @@ int main()
     testCentralPassageNavigation();
     testSkeletonCombat();
     testSkeletonPathFollowing();
+    testSummonedGoblinAI();
     testEvaluationLogger();
 
     std::cout << "\n" << (failures == 0 ? "All tests passed." : "Test failures: ")

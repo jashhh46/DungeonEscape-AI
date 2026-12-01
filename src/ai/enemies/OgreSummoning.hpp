@@ -13,7 +13,7 @@
 
 namespace ai
 {
-    inline constexpr int summonedGoblinHealth = 3;
+    inline constexpr int summonedGoblinHealth = 30;
     inline constexpr float ogreSummonSequenceSeconds = 2.f;
     inline constexpr float ogreSummonCircleLingerSeconds = 1.5f;
     inline constexpr float ogreSummonRetrySeconds = 0.5f;

@@ -19,6 +19,16 @@ namespace ai
     inline constexpr float archerFootHeight = 16.f;
     inline constexpr float archerNavigationGroundOffset = 104.f;
 
+    struct ArcherMovementSettings
+    {
+        float retreatMinimum = 210.f;
+        float retreatMaximum = 430.f;
+        float retreatDesiredDistance = 300.f;
+        float shootingMinimum = archerRetreatRange;
+        float shootingMaximum = archerPreferredAttackRange;
+        float shootingDesiredDistance = archerDesiredDistance;
+    };
+
     struct ArcherPathState
     {
         std::vector<GridCell> path;
@@ -89,7 +99,8 @@ namespace ai
     sf::Vector2f moveArcher(EnemyContext& context, ArcherPathState& state,
         float deltaTime, const Grid& grid, float tileSize,
         IsCellWalkable isCellWalkable, CanOccupy canOccupy,
-        HasLineOfSight hasLineOfSight, OnAStarSearch onAStarSearch = {})
+        HasLineOfSight hasLineOfSight, OnAStarSearch onAStarSearch = {},
+        ArcherMovementSettings settings = {})
     {
         const auto action = context.currentAction;
         if (action != EnemyContext::Action::Retreat &&
@@ -167,7 +178,8 @@ namespace ai
                         float score = 0.f;
                         if (action == EnemyContext::Action::Retreat)
                         {
-                            if (distance < 210.f || distance > 430.f)
+                            if (distance < settings.retreatMinimum ||
+                                distance > settings.retreatMaximum)
                                 continue;
                             const sf::Vector2f fromEnemy = goal - context.enemyPosition;
                             const float length = std::sqrt(fromEnemy.x * fromEnemy.x +
@@ -177,15 +189,17 @@ namespace ai
                                    fromEnemy.y * awayDirection.y) / length : -1.f;
                             if (awayAlignment < 0.15f)
                                 continue;
-                            score = std::abs(distance - 300.f) / tileSize - awayAlignment;
+                            score = std::abs(distance - settings.retreatDesiredDistance) /
+                                tileSize - awayAlignment;
                         }
                         else
                         {
-                            if (distance < archerRetreatRange ||
-                                distance > archerPreferredAttackRange ||
+                            if (distance < settings.shootingMinimum ||
+                                distance > settings.shootingMaximum ||
                                 !hasLineOfSight(goal, context.playerPosition))
                                 continue;
-                            score = std::abs(distance - archerDesiredDistance) / tileSize;
+                            score = std::abs(distance - settings.shootingDesiredDistance) /
+                                tileSize;
                         }
 
                         const auto candidatePath = findAStarPathMeasured(
@@ -235,7 +249,7 @@ namespace ai
         else if (action == EnemyContext::Action::Approach)
         {
             target = context.playerPosition;
-            stopDistance = archerDesiredDistance;
+            stopDistance = settings.shootingDesiredDistance;
         }
         else
         {
@@ -270,7 +284,7 @@ namespace ai
             const sf::Vector2f fromPlayer = start - context.playerPosition;
             const float projection = fromPlayer.x * direction.x + fromPlayer.y * direction.y;
             const float c = fromPlayer.x * fromPlayer.x + fromPlayer.y * fromPlayer.y -
-                archerDesiredDistance * archerDesiredDistance;
+                settings.shootingDesiredDistance * settings.shootingDesiredDistance;
             const float discriminant = projection * projection - c;
             if (projection < 0.f && discriminant >= 0.f)
                 step = std::min(step, -projection - std::sqrt(discriminant));
