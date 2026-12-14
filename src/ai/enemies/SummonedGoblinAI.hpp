@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -228,6 +229,11 @@ namespace ai
         float elapsed = 0.f;
         bool active = false;
         bool hitPlayer = false;
+        bool blockedByWorld = false;
+        bool expired = false;
+        bool outcomeReported = false;
+        std::uint64_t attackId = 0;
+        int damageApplied = 0;
     };
 
     inline constexpr float summonedFireballMaximumLeadSeconds = 0.35f;
@@ -406,6 +412,7 @@ namespace ai
                 if (!canOccupy(next))
                 {
                     fireball.active = false;
+                    fireball.blockedByWorld = true;
                     break;
                 }
                 fireball.position = next;
@@ -415,17 +422,22 @@ namespace ai
                 const float bottom = playerGround.y;
                 if (next.x >= left && next.x <= right && next.y >= top && next.y <= bottom)
                 {
+                    const int healthBefore = player.current;
                     if (player.takeDamage(summonedCasterDamage))
                     {
                         ++hits;
                         fireball.hitPlayer = true;
+                        fireball.damageApplied = healthBefore - player.current;
                     }
                     fireball.active = false;
                 }
             }
             fireball.lifetime -= deltaTime;
-            if (fireball.lifetime <= 0.f)
+            if (fireball.lifetime <= 0.f && fireball.active)
+            {
                 fireball.active = false;
+                fireball.expired = true;
+            }
         }
         return hits;
     }

@@ -8,11 +8,19 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <set>
 #include <string>
 #include <system_error>
 
 namespace evaluation
 {
+    enum class TrialOutcome
+    {
+        Victory,
+        GameOver,
+        Interrupted
+    };
+
     struct EnemyMetrics
     {
         std::uint64_t behaviourTreeTicks = 0;
@@ -28,6 +36,30 @@ namespace evaluation
         std::uint64_t recoveries = 0;
         std::uint64_t detectionsAcquired = 0;
         std::uint64_t detectionsLost = 0;
+        std::uint64_t damageDealt = 0;
+        std::uint64_t damageReceived = 0;
+    };
+
+    struct TrialCombatMetrics
+    {
+        std::uint64_t playerAttackAttempts = 0;
+        std::uint64_t playerSuccessfulSwings = 0;
+        std::uint64_t playerEnemyTargetsHit = 0;
+        std::uint64_t playerMissedSwings = 0;
+        std::uint64_t playerDamageDealt = 0;
+        std::uint64_t playerDamageReceived = 0;
+        std::uint64_t enemyAttackAttempts = 0;
+        std::uint64_t enemyAttackHits = 0;
+        std::uint64_t enemyAttackMisses = 0;
+        std::uint64_t enemyDamageDealt = 0;
+        std::uint64_t archerTeleportActivations = 0;
+        std::uint64_t ogrePhaseTwoActivations = 0;
+        std::uint64_t ogreSummonActivations = 0;
+        std::uint64_t ogreSummonCompletions = 0;
+        std::uint64_t casterFireballsReleased = 0;
+        std::uint64_t casterFireballHits = 0;
+        std::uint64_t casterFireballBlocks = 0;
+        std::uint64_t casterFireballMisses = 0;
     };
 
     class EvaluationLogger
@@ -44,6 +76,8 @@ namespace evaluation
         {
             if (enabled_)
             {
+                if (trialStarted_ && !trialFinalized_)
+                    finalizeTrial(lastSimulationTime_, TrialOutcome::Interrupted);
                 writeSummaries(lastSimulationTime_);
                 output_.flush();
             }
@@ -56,6 +90,85 @@ namespace evaluation
         const std::filesystem::path& outputPath() const { return outputPath_; }
         const std::string& sessionId() const { return sessionId_; }
         std::uint64_t trial() const { return trial_; }
+        std::string trialId() const
+        {
+            return sessionId_ + "_trial_" + std::to_string(trial_);
+        }
+
+        void beginTrial(double startTimeSeconds, int playerStartingHp,
+            std::uint64_t enemiesSpawned)
+        {
+            trialStartTime_ = startTimeSeconds;
+            lastSimulationTime_ = startTimeSeconds;
+            playerStartingHp_ = playerStartingHp;
+            playerFinalHp_ = playerStartingHp;
+            enemiesDefeated_ = 0;
+            enemiesSpawned_ = enemiesSpawned;
+            trialStarted_ = true;
+            trialFinalized_ = false;
+        }
+
+        void updateTrialState(double timeSeconds, int playerCurrentHp,
+            std::uint64_t enemiesDefeated, std::uint64_t enemiesSpawned)
+        {
+            if (!trialStarted_ || trialFinalized_)
+                return;
+            lastSimulationTime_ = timeSeconds;
+            playerFinalHp_ = playerCurrentHp;
+            enemiesDefeated_ = enemiesDefeated;
+            enemiesSpawned_ = enemiesSpawned;
+        }
+
+        bool finalizeTrial(double endTimeSeconds, TrialOutcome outcome)
+        {
+            if (!trialStarted_ || trialFinalized_)
+                return false;
+
+            lastSimulationTime_ = endTimeSeconds;
+            const double durationSeconds = std::max(0.0, endTimeSeconds - trialStartTime_);
+            if (enabled_)
+            {
+                output_ << std::fixed << std::setprecision(3) << endTimeSeconds << ','
+                    << csv(sessionId_) << ',' << trial_ << ',' << csv("trial_summary");
+                for (int column = 0; column < 19; ++column)
+                    output_ << ',';
+                output_ << csv(trialId()) << ',' << trialStartTime_ << ',' << endTimeSeconds << ','
+                    << std::setprecision(3) << durationSeconds << ','
+                    << csv(outcomeName(outcome)) << ',' << playerStartingHp_ << ','
+                    << playerFinalHp_ << ',' << enemiesDefeated_ << ',' << enemiesSpawned_
+                    << ",,,,,," << combatMetrics_.playerAttackAttempts << ','
+                    << combatMetrics_.playerSuccessfulSwings << ','
+                    << combatMetrics_.playerEnemyTargetsHit << ','
+                    << combatMetrics_.playerMissedSwings << ','
+                    << combatMetrics_.playerDamageDealt << ','
+                    << combatMetrics_.playerDamageReceived << ','
+                    << combatMetrics_.enemyAttackAttempts << ','
+                    << combatMetrics_.enemyAttackHits << ','
+                    << combatMetrics_.enemyAttackMisses << ','
+                    << combatMetrics_.enemyDamageDealt << ','
+                    << combatMetrics_.archerTeleportActivations << ','
+                    << combatMetrics_.ogrePhaseTwoActivations << ','
+                    << combatMetrics_.ogreSummonActivations << ','
+                    << combatMetrics_.ogreSummonCompletions << ','
+                    << combatMetrics_.casterFireballsReleased << ','
+                    << combatMetrics_.casterFireballHits << ','
+                    << combatMetrics_.casterFireballBlocks << ','
+                    << combatMetrics_.casterFireballMisses << ',';
+                if (combatMetrics_.playerAttackAttempts != 0)
+                    output_ << std::setprecision(4)
+                        << static_cast<double>(combatMetrics_.playerSuccessfulSwings) /
+                            combatMetrics_.playerAttackAttempts;
+                output_ << ',';
+                const std::uint64_t resolvedEnemyAttacks =
+                    combatMetrics_.enemyAttackHits + combatMetrics_.enemyAttackMisses;
+                if (resolvedEnemyAttacks != 0)
+                    output_ << std::setprecision(4)
+                        << static_cast<double>(combatMetrics_.enemyAttackHits) / resolvedEnemyAttacks;
+                output_ << ",,\n";
+            }
+            trialFinalized_ = true;
+            return true;
+        }
 
         const EnemyMetrics& metrics(const std::string& enemy) const
         {
@@ -63,6 +176,8 @@ namespace evaluation
             const auto found = metrics_.find(enemy);
             return found == metrics_.end() ? empty : found->second;
         }
+
+        const TrialCombatMetrics& combatMetrics() const { return combatMetrics_; }
 
         void recordBehaviourTreeTick(double timeSeconds, const std::string& enemy,
             std::uint64_t durationMicroseconds)
@@ -126,32 +241,125 @@ namespace evaluation
                 {}, 0.f, false, durationMicroseconds);
         }
 
-        void recordCombat(double timeSeconds, const std::string& enemy,
+        std::uint64_t recordCombat(double timeSeconds, const std::string& enemy,
             const std::string& event, float playerDistance = 0.f,
-            bool lineOfSight = false)
+            bool lineOfSight = false, const std::string& actorId = {},
+            const std::string& targetType = {}, const std::string& targetId = {},
+            std::uint64_t attackId = 0, int damage = 0)
         {
             lastSimulationTime_ = timeSeconds;
-            EnemyMetrics& values = metrics_[enemy];
-            if (event == "attack_attempt") ++values.attacks;
-            if (event == "hit") ++values.hits;
-            if (event == "miss") ++values.misses;
-            if (event == "recovery_started") ++values.recoveries;
-            writeEvent(timeSeconds, enemy, event, {}, playerDistance, lineOfSight);
+            const bool isPlayer = actorId == "player" || enemy == "Player";
+            const bool isAttackAttempt = event == "attack_attempt" ||
+                event == "player_attack_attempt";
+            if (isAttackAttempt && attackId == 0)
+                attackId = nextAttackId_++;
+
+            if (isPlayer)
+            {
+                if (event == "player_attack_attempt")
+                    ++combatMetrics_.playerAttackAttempts;
+                else if (event == "player_attack_hit")
+                {
+                    ++combatMetrics_.playerEnemyTargetsHit;
+                    if (attackId != 0 && playerHitAttackIds_.insert(attackId).second)
+                        ++combatMetrics_.playerSuccessfulSwings;
+                }
+                else if (event == "player_attack_miss")
+                    ++combatMetrics_.playerMissedSwings;
+                else if (event == "damage_applied")
+                {
+                    combatMetrics_.playerDamageDealt += static_cast<std::uint64_t>(damage);
+                    if (!targetType.empty() && targetType != "Player")
+                        metrics_[targetType].damageReceived += static_cast<std::uint64_t>(damage);
+                }
+            }
+            else
+            {
+                EnemyMetrics& values = metrics_[enemy];
+                if (event == "attack_attempt")
+                {
+                    ++values.attacks;
+                    ++combatMetrics_.enemyAttackAttempts;
+                }
+                if (event == "attack_hit" || event == "fireball_hit")
+                {
+                    ++values.hits;
+                    ++combatMetrics_.enemyAttackHits;
+                    if (event == "fireball_hit") ++combatMetrics_.casterFireballHits;
+                }
+                if (event == "attack_miss" || event == "fireball_blocked" ||
+                    event == "fireball_miss")
+                {
+                    ++values.misses;
+                    ++combatMetrics_.enemyAttackMisses;
+                    if (event == "fireball_blocked") ++combatMetrics_.casterFireballBlocks;
+                    if (event == "fireball_miss") ++combatMetrics_.casterFireballMisses;
+                }
+                if (event == "damage_applied")
+                {
+                    values.damageDealt += static_cast<std::uint64_t>(damage);
+                    combatMetrics_.enemyDamageDealt += static_cast<std::uint64_t>(damage);
+                    if (targetType == "Player")
+                        combatMetrics_.playerDamageReceived += static_cast<std::uint64_t>(damage);
+                    else if (!targetType.empty())
+                        metrics_[targetType].damageReceived += static_cast<std::uint64_t>(damage);
+                }
+                if (event == "archer_teleport")
+                    ++combatMetrics_.archerTeleportActivations;
+                if (event == "ogre_phase2_activated")
+                    ++combatMetrics_.ogrePhaseTwoActivations;
+                if (event == "summon_activated")
+                    ++combatMetrics_.ogreSummonActivations;
+                if (event == "summon_completed")
+                    ++combatMetrics_.ogreSummonCompletions;
+                if (event == "fireball_release")
+                    ++combatMetrics_.casterFireballsReleased;
+                if (event == "recovery_started") ++values.recoveries;
+            }
+
+            writeEvent(timeSeconds, enemy, event, {}, playerDistance, lineOfSight,
+                0, actorId, targetType, targetId, attackId, damage);
+            return attackId;
+        }
+
+        bool finishPlayerAttack(double timeSeconds, std::uint64_t attackId)
+        {
+            if (attackId == 0 || playerHitAttackIds_.find(attackId) != playerHitAttackIds_.end())
+                return false;
+            recordCombat(timeSeconds, "Player", "player_attack_miss", 0.f, false,
+                "player", {}, {}, attackId);
+            return true;
         }
 
         // Finish the current run and begin a separately counted restart trial.
-        void startNewTrial(double previousTrialTime)
+        void startNewTrial(double previousTrialTime, int playerStartingHp,
+            std::uint64_t initialEnemiesSpawned)
         {
-            lastSimulationTime_ = previousTrialTime;
+            if (trialStarted_ && !trialFinalized_)
+                finalizeTrial(previousTrialTime, TrialOutcome::Interrupted);
             writeSummaries(previousTrialTime);
             ++trial_;
             resetMetrics();
             lastActions_.clear();
             detectionStates_.clear();
-            lastSimulationTime_ = 0.0;
+            combatMetrics_ = {};
+            playerHitAttackIds_.clear();
+            nextAttackId_ = 1;
+            beginTrial(0.0, playerStartingHp, initialEnemiesSpawned);
         }
 
     private:
+        static const char* outcomeName(TrialOutcome outcome)
+        {
+            switch (outcome)
+            {
+            case TrialOutcome::Victory: return "Victory";
+            case TrialOutcome::GameOver: return "GameOver";
+            case TrialOutcome::Interrupted: return "Interrupted";
+            }
+            return "Interrupted";
+        }
+
         static std::string csv(const std::string& value)
         {
             std::string escaped = "\"";
@@ -195,7 +403,17 @@ namespace evaluation
                 output_ << "timestamp_s,session_id,trial,event,enemy,action,player_distance_world,"
                     "line_of_sight,duration_us,bt_ticks,bt_average_us,bt_max_us,astar_calls,"
                     "astar_successes,astar_failures,attacks,hits,misses,retreats,recoveries,"
-                    "detections_acquired,detections_lost\n";
+                    "detections_acquired,detections_lost,trial_id,trial_start_time_s,"
+                    "trial_end_time_s,trial_duration_s,trial_outcome,player_start_hp,"
+                    "player_final_hp,enemies_defeated,enemies_spawned,actor_id,target_type,"
+                    "target_id,attack_id,damage,player_attack_attempts,player_successful_swings,"
+                    "player_enemy_targets_hit,player_missed_swings,player_damage_dealt,"
+                    "player_damage_received,enemy_attack_attempts,enemy_attack_hits,"
+                    "enemy_attack_misses,enemy_damage_dealt,archer_teleport_activations,"
+                    "ogre_phase2_activations,ogre_summon_activations,ogre_summon_completions,"
+                    "caster_fireballs_released,caster_fireball_hits,caster_fireball_blocks,"
+                    "caster_fireball_misses,player_swing_success_rate,enemy_attack_hit_rate,"
+                    "enemy_damage_dealt,enemy_damage_received\n";
             }
             catch (...)
             {
@@ -209,12 +427,17 @@ namespace evaluation
             metrics_.emplace("Skeleton Guard", EnemyMetrics{});
             metrics_.emplace("Goblin Archer", EnemyMetrics{});
             metrics_.emplace("Dungeon Ogre", EnemyMetrics{});
+            metrics_.emplace("Melee Goblin A", EnemyMetrics{});
+            metrics_.emplace("Melee Goblin B", EnemyMetrics{});
+            metrics_.emplace("Goblin Caster", EnemyMetrics{});
         }
 
         void writeEvent(double timeSeconds, const std::string& enemy,
             const std::string& event, const std::string& action = {},
             float playerDistance = 0.f, bool lineOfSight = false,
-            std::uint64_t durationMicroseconds = 0)
+            std::uint64_t durationMicroseconds = 0,
+            const std::string& actorId = {}, const std::string& targetType = {},
+            const std::string& targetId = {}, std::uint64_t attackId = 0, int damage = 0)
         {
             if (!enabled_)
                 return;
@@ -222,7 +445,11 @@ namespace evaluation
                 << csv(sessionId_) << ',' << trial_ << ',' << csv(event) << ','
                 << csv(enemy) << ',' << csv(action) << ',' << std::setprecision(1)
                 << playerDistance << ',' << (lineOfSight ? 1 : 0) << ','
-                << durationMicroseconds << ",,,,,,,,,,,,,\n";
+                << durationMicroseconds;
+            for (int column = 0; column < 23; ++column)
+                output_ << ',';
+            output_ << csv(actorId) << ',' << csv(targetType) << ',' << csv(targetId) << ','
+                << attackId << ',' << damage << ",,,,,,,,,,,,,,,,,,,,,,\n";
         }
 
         void writeSummaries(double timeSeconds)
@@ -242,7 +469,15 @@ namespace evaluation
                     << ',' << values.aStarCalls << ',' << values.aStarSuccesses << ','
                     << values.aStarFailures << ',' << values.attacks << ',' << values.hits << ','
                     << values.misses << ',' << values.retreats << ',' << values.recoveries << ','
-                    << values.detectionsAcquired << ',' << values.detectionsLost << '\n';
+                    << values.detectionsAcquired << ',' << values.detectionsLost;
+                for (int column = 0; column < 33; ++column)
+                    output_ << ',';
+                output_ << ',';
+                const std::uint64_t resolvedAttacks = values.hits + values.misses;
+                if (resolvedAttacks != 0)
+                    output_ << static_cast<double>(values.hits) / resolvedAttacks;
+                output_ << ',' << values.damageDealt << ',' << values.damageReceived;
+                output_ << '\n';
             }
         }
 
@@ -252,6 +487,16 @@ namespace evaluation
         bool enabled_ = false;
         std::uint64_t trial_ = 1;
         double lastSimulationTime_ = 0.0;
+        double trialStartTime_ = 0.0;
+        int playerStartingHp_ = 0;
+        int playerFinalHp_ = 0;
+        std::uint64_t enemiesDefeated_ = 0;
+        std::uint64_t enemiesSpawned_ = 0;
+        bool trialStarted_ = false;
+        bool trialFinalized_ = false;
+        TrialCombatMetrics combatMetrics_{};
+        std::set<std::uint64_t> playerHitAttackIds_;
+        std::uint64_t nextAttackId_ = 1;
         std::map<std::string, EnemyMetrics> metrics_;
         std::map<std::string, std::string> lastActions_;
         std::map<std::string, bool> detectionStates_;

@@ -33,4 +33,11 @@ if(BUILD_TESTING)
     target_include_directories(BehaviourTreeTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(BehaviourTreeTests PRIVATE SFML::System)
     add_test(NAME BehaviourTreeTests COMMAND BehaviourTreeTests)
+
+    add_executable(ControlledEvaluationScenarios tests/ControlledEvaluationScenarios.cpp)
+    target_compile_features(ControlledEvaluationScenarios PRIVATE cxx_std_17)
+    target_include_directories(ControlledEvaluationScenarios PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(ControlledEvaluationScenarios PRIVATE SFML::System)
+    add_test(NAME ControlledEvaluationScenarios
+        COMMAND ControlledEvaluationScenarios "${CMAKE_SOURCE_DIR}/evaluation/results")
 endif()

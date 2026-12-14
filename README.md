@@ -28,6 +28,36 @@ cmake --build build --config Debug --target BehaviourTreeTests
 ctest --test-dir build -C Debug --output-on-failure
 ```
 
+## Gameplay evaluation CSV
+
+The game writes event, per-enemy summary, and per-trial summary rows to
+`evaluation/logs/`. `trial_id` identifies a run across the session, and `attack_id`
+links the attempt, target outcomes, and applied damage for one attack. The
+`enemy` column contains the actor role; `actor_id`, `target_type`, and `target_id`
+identify the individual source and target. A Player swing can produce multiple
+`player_attack_hit` rows, one per enemy target, but is counted as one successful
+swing. Each actual health change has a separate `damage_applied` row with the
+amount removed from the target's health.
+
+Combat event names are `player_attack_attempt`, `player_attack_hit`,
+`player_attack_miss`, `attack_attempt`, `attack_hit`, `attack_miss`, and
+`damage_applied`. Special events include `archer_desperation_activated`,
+`archer_teleport`, `archer_teleport_no_destination`, `ogre_phase2_activated`,
+`summon_activated`, `summon_completed`, `fireball_release`, `fireball_hit`,
+`fireball_blocked`, and `fireball_miss`.
+
+`player_swing_success_rate` is successful Player swings divided by Player attack
+attempts. `enemy_attack_hit_rate` is enemy attacks that damaged the Player divided
+by resolved enemy outcomes (`enemy_attack_hits + enemy_attack_misses`); the same
+column in a per-enemy `summary` row uses that enemy's resolved outcomes. This
+excludes attempts that have not reached an outcome when a trial ends or an
+in-flight arrow is cleared. These rates are blank when their denominator is zero,
+so pandas reads them as missing values instead of zero. Per-enemy summary rows also
+include `enemy_damage_dealt` and `enemy_damage_received`. `player_missed_swings`
+counts completed Player swings that hit no enemy. `enemy_attack_misses` includes
+ordinary misses and the Goblin Caster's blocked or missed fireballs. Caster outcome
+columns separately report releases, hits, world blocks, and misses.
+
 ## Assets
 
 Assets are by Nika Studio. See [the Fantasy Dungeon asset page](https://nikastudio.itch.io/fantasy-dungeon-top-down-pixel-rpg-asset-pack-unity-6-urp), `Assets/README_IMPORT.txt`, and `Assets/LICENSE.txt` for credit and license terms.

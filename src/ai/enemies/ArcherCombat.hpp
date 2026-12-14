@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 
 namespace ai
@@ -105,6 +106,11 @@ namespace ai
         float lifetimeRemaining = archerArrowLifetime;
         bool active = false;
         bool hitPlayer = false;
+        bool blockedByWorld = false;
+        bool expired = false;
+        bool outcomeReported = false;
+        std::uint64_t attackId = 0;
+        int damageApplied = 0;
     };
 
     inline ArcherProjectile makeArcherProjectile(sf::Vector2f origin,
@@ -159,23 +165,29 @@ namespace ai
                 if (!canOccupy(next))
                 {
                     projectile.active = false;
+                    projectile.blockedByWorld = true;
                     break;
                 }
                 projectile.position = next;
                 if (arrowOverlapsPlayer(projectile.position, playerGround,
                     playerWidth, playerHeight))
                 {
+                    const int healthBefore = player.current;
                     if (player.takeDamage(archerArrowDamage))
                     {
                         projectile.hitPlayer = true;
+                        projectile.damageApplied = healthBefore - player.current;
                         ++hits;
                     }
                     projectile.active = false;
                 }
             }
             projectile.lifetimeRemaining -= deltaTime;
-            if (projectile.lifetimeRemaining <= 0.f)
+            if (projectile.lifetimeRemaining <= 0.f && projectile.active)
+            {
                 projectile.active = false;
+                projectile.expired = true;
+            }
         }
         return hits;
     }

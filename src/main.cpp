@@ -160,6 +160,12 @@ constexpr float summonedCasterFrameSize = 313.5f;
 constexpr std::array<std::string_view, 3> summonedGoblinRoles{
 	"Melee Goblin A", "Melee Goblin B", "Goblin Caster"
 };
+constexpr std::array<std::string_view, 3> enemyInstanceIds{
+	"skeleton_guard_1", "goblin_archer_1", "dungeon_ogre_1"
+};
+constexpr std::array<std::string_view, 3> summonedGoblinInstanceIds{
+	"melee_goblin_a_1", "melee_goblin_b_1", "goblin_caster_1"
+};
 
 sf::IntRect summonedCasterFrameRect(int column, int row)
 {
@@ -657,6 +663,8 @@ int main()
 	ai::BehaviourTree skeletonTree;
 	ai::buildSkeletonBehaviourTree(skeletonTree);
 	ai::SkeletonAttackState skeletonAttack;
+	std::uint64_t skeletonAttackId = 0;
+	std::uint64_t playerAttackId = 0;
 	ai::PlayerHealth playerHealth;
 	ai::GameSessionState gameSession;
 	evaluation::EvaluationLogger evaluationLogger;
@@ -664,6 +672,7 @@ int main()
 	std::array<ai::EnemyHealth, enemySpawns.size()> enemyHealth{
 		ai::EnemyHealth{ 45 }, ai::EnemyHealth{ 35 }, ai::EnemyHealth{ 100 }
 	};
+	evaluationLogger.beginTrial(0.0, playerHealth.current, enemyHealth.size());
 
 	// Archer AI is separate from the Skeleton's decision tree and state.
 	ai::EnemyContext archerContext;
@@ -692,6 +701,7 @@ int main()
 	ai::OgrePathState ogrePathState;
 	ai::PatrolState ogrePatrolState;
 	ai::OgreCombatState ogreCombatState;
+	std::uint64_t ogreAttackId = 0;
 	ai::OgrePhaseState ogrePhaseState;
 	ai::resetOgrePhase(ogrePhaseState, ogreContext);
 	ai::OgreSummonState ogreSummonState;
@@ -706,6 +716,7 @@ int main()
 	std::array<ai::SkeletonPathState, 2> summonedMeleePaths{};
 	ai::ArcherPathState summonedCasterPath{};
 	std::array<ai::SummonedMeleeAttackState, 2> summonedMeleeAttacks{};
+	std::array<std::uint64_t, 2> summonedMeleeAttackIds{};
 	ai::SummonedCasterState summonedCasterState{};
 	ai::SummonedCasterHurtState summonedCasterHurtState{};
 	ai::SummonedPlayerVelocityState summonedPlayerVelocityState{};
@@ -916,13 +927,15 @@ int main()
 	bool hasPreviousOgreFrame = false;
 	const auto resetGameSession = [&]
 	{
-		evaluationLogger.startNewTrial(evaluationTimeSeconds);
+		evaluationLogger.startNewTrial(evaluationTimeSeconds,
+			ai::PlayerHealth::maximum, enemyHealth.size());
 		evaluationTimeSeconds = 0.0;
 		gameSession.restart(playerHealth, enemyHealth, summonedGoblinHealth);
 		player.setPosition(playerStartPosition);
 		player.setTexture(playerIdleTexture);
 		player.setTextureRect(sf::IntRect({ 0, 0 }, { playerFrameSize, playerFrameSize }));
 		playerAttackState = {};
+		playerAttackId = 0;
 		animationTime = 0.f;
 		facingRow = 0;
 
@@ -945,6 +958,7 @@ int main()
 		skeletonContext.playerPosition = playerStartGround;
 		ai::buildSkeletonBehaviourTree(skeletonTree);
 		skeletonAttack = {};
+		skeletonAttackId = 0;
 		skeletonPathState = {};
 		skeletonPatrolState = {};
 		skeletonPatrolState.route.assign(skeletonPatrolPoints.begin(), skeletonPatrolPoints.end());
@@ -978,6 +992,7 @@ int main()
 		ogrePatrolState = {};
 		ogrePatrolState.route.assign(ogrePatrolPoints.begin(), ogrePatrolPoints.end());
 		ogreCombatState = {};
+		ogreAttackId = 0;
 		ogreAnimationState = {};
 		hasPreviousOgreFrame = false;
 		ogreSummonState = {};
@@ -991,6 +1006,7 @@ int main()
 		summonedMeleePaths = {};
 		summonedCasterPath = {};
 		summonedMeleeAttacks = {};
+		summonedMeleeAttackIds = {};
 		summonedCasterState = {};
 		summonedCasterHurtState = {};
 		summonedPlayerVelocityState = {};
@@ -1022,8 +1038,9 @@ int main()
 				if (gameSession.isPaused() && keyPressed->code == sf::Keyboard::Key::R)
 					restartPressed = true;
 				if (!gameSession.isPaused() && keyPressed->code == sf::Keyboard::Key::Space &&
-					playerHealth.current > 0)
-					ai::pressPlayerAttack(playerAttackState, facingRow);
+					playerHealth.current > 0 && ai::pressPlayerAttack(playerAttackState, facingRow))
+					playerAttackId = evaluationLogger.recordCombat(evaluationTimeSeconds,
+						"Player", "player_attack_attempt", 0.f, false, "player");
 			}
 			if (const auto* keyReleased = event->getIf<sf::Event::KeyReleased>())
 			{
@@ -1096,6 +1113,7 @@ int main()
 		if (canOccupy(candidate))
 			newPosition.y = candidate.y;
 		player.setPosition(newPosition);
+		const bool playerAttackWasActive = playerAttackState.animationActive;
 		const ai::PlayerAttackUpdate playerAttackUpdate =
 			ai::updatePlayerAttack(playerAttackState, deltaTime);
 
@@ -1117,10 +1135,20 @@ int main()
 					{ playerFrameSize / 2.f, skeletonFootYInFrame });
 				const bool clearLineOfSight = ai::hasClearLineOfSight(
 					playerGroundPosition, enemyGround, ogreRayCanOccupy, 8.f);
+				const int healthBefore = enemyHealth[i].current;
 				if (ai::applyPlayerAttackDamage(playerAttackUpdate, enemyHealth[i],
 					playerGroundPosition, playerColliderWidth, playerColliderHeight,
 					enemyGround, enemyFootWidths[i], enemyFootHeights[i], clearLineOfSight))
 				{
+					const int damage = healthBefore - enemyHealth[i].current;
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Player",
+						"player_attack_hit", ai::distanceBetween(playerGroundPosition, enemyGround),
+						clearLineOfSight, "player", std::string(enemySpawns[i].role),
+						std::string(enemyInstanceIds[i]), playerAttackId);
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Player",
+						"damage_applied", ai::distanceBetween(playerGroundPosition, enemyGround),
+						clearLineOfSight, "player", std::string(enemySpawns[i].role),
+						std::string(enemyInstanceIds[i]), playerAttackId, damage);
 					std::cout << "Player hit " << enemySpawns[i].role << " for "
 						<< ai::playerAttackDamage << " damage ("
 						<< enemyHealth[i].current << " HP remaining).\n";
@@ -1132,15 +1160,23 @@ int main()
 					continue;
 				const bool clearLineOfSight = ai::hasClearLineOfSight(
 					playerGroundPosition, summonedGoblinGround[i], ogreRayCanOccupy, 8.f);
+				const int healthBefore = summonedGoblinHealth[i].current;
 				if (ai::applyPlayerAttackDamage(playerAttackUpdate, summonedGoblinHealth[i],
 					playerGroundPosition, playerColliderWidth, playerColliderHeight,
 					summonedGoblinGround[i], summonedGoblinColliderWidth,
 					summonedGoblinColliderHeight, clearLineOfSight))
 				{
-					evaluationLogger.recordCombat(evaluationTimeSeconds,
-						std::string(summonedGoblinRoles[i]), "damaged_by_Player",
+					const int damage = healthBefore - summonedGoblinHealth[i].current;
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Player",
+						"player_attack_hit",
 						ai::distanceBetween(playerGroundPosition, summonedGoblinGround[i]),
-						clearLineOfSight);
+						clearLineOfSight, "player", std::string(summonedGoblinRoles[i]),
+						std::string(summonedGoblinInstanceIds[i]), playerAttackId);
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Player",
+						"damage_applied",
+						ai::distanceBetween(playerGroundPosition, summonedGoblinGround[i]),
+						clearLineOfSight, "player", std::string(summonedGoblinRoles[i]),
+						std::string(summonedGoblinInstanceIds[i]), playerAttackId, damage);
 					std::cout << "Player hit " << summonedGoblinRoles[i] << " for "
 						<< ai::playerAttackDamage << " damage ("
 						<< summonedGoblinHealth[i].current << " HP remaining).\n";
@@ -1149,6 +1185,11 @@ int main()
 							summonedGoblinGround[i], playerGroundPosition);
 				}
 			}
+		}
+		if (playerAttackWasActive && !playerAttackUpdate.animationActive)
+		{
+			evaluationLogger.finishPlayerAttack(evaluationTimeSeconds, playerAttackId);
+			playerAttackId = 0;
 		}
 		skeletonContext.enemyPosition = enemies[0].sprite.getTransform().transformPoint(
 			{ playerFrameSize / 2.f, skeletonFootYInFrame });
@@ -1187,7 +1228,8 @@ int main()
 		if (playerHealth.current > 0 && !enemyHealth[0].isDefeated())
 			evaluationLogger.recordAction(evaluationTimeSeconds, "Skeleton Guard",
 				skeletonContext.currentAction == ai::EnemyContext::Action::Attack ? "Attack" :
-				skeletonContext.currentAction == ai::EnemyContext::Action::Chase ? "Chase" : "Idle",
+				skeletonContext.currentAction == ai::EnemyContext::Action::Chase ? "Chase" :
+				skeletonContext.currentAction == ai::EnemyContext::Action::Patrol ? "Patrol" : "Idle",
 				ai::distanceBetween(skeletonContext.enemyPosition, skeletonContext.playerPosition),
 				skeletonContext.hasLineOfSight);
 		evaluationLogger.recordDetection(evaluationTimeSeconds, "Skeleton Guard",
@@ -1224,6 +1266,7 @@ int main()
 			skeletonContext.enemyPosition, skeletonContext.playerPosition);
 		const bool skeletonAttackWasActive = skeletonAttack.animationActive;
 		const bool skeletonHitWasApplied = skeletonAttack.hitApplied;
+		const int playerHealthBeforeSkeleton = playerHealth.current;
 		const ai::SkeletonAttackUpdate attackUpdate = ai::updateSkeletonAttack(
 			skeletonAttack, playerHealth,
 			skeletonContext.currentAction == ai::EnemyContext::Action::Attack,
@@ -1232,20 +1275,35 @@ int main()
 		skeletonContext.attackCycleActive = attackUpdate.animationActive;
 		if (attackUpdate.damageApplied)
 		{
-			evaluationLogger.recordCombat(evaluationTimeSeconds, "Skeleton Guard", "hit",
-				distanceToPlayer, skeletonContext.hasLineOfSight);
+			evaluationLogger.recordCombat(evaluationTimeSeconds, "Skeleton Guard", "attack_hit",
+				distanceToPlayer, skeletonContext.hasLineOfSight,
+				std::string(enemyInstanceIds[0]), "Player", "player", skeletonAttackId);
+			evaluationLogger.recordCombat(evaluationTimeSeconds, "Skeleton Guard", "damage_applied",
+				distanceToPlayer, skeletonContext.hasLineOfSight,
+				std::string(enemyInstanceIds[0]), "Player", "player", skeletonAttackId,
+				playerHealthBeforeSkeleton - playerHealth.current);
 			std::cout << "Player hit by Skeleton Guard: " << playerHealth.current << " HP remaining.\n";
+			skeletonAttackId = 0;
 		}
 		if (!skeletonAttackWasActive && attackUpdate.animationActive)
-			evaluationLogger.recordCombat(evaluationTimeSeconds, "Skeleton Guard", "attack_attempt",
-				distanceToPlayer, skeletonContext.hasLineOfSight);
+			skeletonAttackId = evaluationLogger.recordCombat(evaluationTimeSeconds,
+				"Skeleton Guard", "attack_attempt", distanceToPlayer,
+				skeletonContext.hasLineOfSight, std::string(enemyInstanceIds[0]), "Player", "player");
 		if (!skeletonHitWasApplied && skeletonAttack.hitApplied && !attackUpdate.damageApplied)
-			evaluationLogger.recordCombat(evaluationTimeSeconds, "Skeleton Guard", "miss",
-				distanceToPlayer, skeletonContext.hasLineOfSight);
+		{
+			evaluationLogger.recordCombat(evaluationTimeSeconds, "Skeleton Guard", "attack_miss",
+				distanceToPlayer, skeletonContext.hasLineOfSight,
+				std::string(enemyInstanceIds[0]), "Player", "player", skeletonAttackId);
+			skeletonAttackId = 0;
+		}
 		if (skeletonAttackWasActive && !attackUpdate.animationActive &&
 			!skeletonHitWasApplied && !skeletonAttack.hitApplied)
-			evaluationLogger.recordCombat(evaluationTimeSeconds, "Skeleton Guard", "miss",
-				distanceToPlayer, skeletonContext.hasLineOfSight);
+		{
+			evaluationLogger.recordCombat(evaluationTimeSeconds, "Skeleton Guard", "attack_miss",
+				distanceToPlayer, skeletonContext.hasLineOfSight,
+				std::string(enemyInstanceIds[0]), "Player", "player", skeletonAttackId);
+			skeletonAttackId = 0;
+		}
 		if (playerHealth.current == 0 && !defeatReported)
 		{
 			std::cout << "Player defeated.\n";
@@ -1263,6 +1321,9 @@ int main()
 		if (playerHealth.current > 0 && !enemyHealth[1].isDefeated() &&
 			ai::activateArcherDesperation(archerDesperationState, enemyHealth[1].current))
 		{
+			evaluationLogger.recordCombat(evaluationTimeSeconds, "Goblin Archer",
+				"archer_desperation_activated", ai::archerDistance(archerContext),
+				archerContext.hasLineOfSight, std::string(enemyInstanceIds[1]));
 			const auto destination = ai::findArcherShootingCell(
 				archerContext.enemyPosition, archerContext.playerPosition, dungeon,
 				static_cast<float>(tileSize), archerCellWalkable,
@@ -1278,13 +1339,23 @@ int main()
 			archerDesperationState.teleported = true;
 			if (destination)
 			{
+				const sf::Vector2f previousPosition = archerContext.enemyPosition;
 				archerContext.enemyPosition = ai::gridCellWaypoint(*destination,
 					static_cast<float>(tileSize), ai::archerNavigationGroundOffset);
+				if (archerContext.enemyPosition != previousPosition)
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Goblin Archer",
+						"archer_teleport", ai::archerDistance(archerContext),
+						archerContext.hasLineOfSight, std::string(enemyInstanceIds[1]));
 				archerPathState = {};
 				std::cout << "Goblin Archer entered desperation mode and repositioned.\n";
 			}
 			else
+			{
+				evaluationLogger.recordCombat(evaluationTimeSeconds, "Goblin Archer",
+					"archer_teleport_no_destination", ai::archerDistance(archerContext),
+					archerContext.hasLineOfSight, std::string(enemyInstanceIds[1]));
 				std::cout << "Goblin Archer entered desperation mode; no clear shooting destination was available.\n";
+			}
 			archerContext.hasLineOfSight = ai::hasClearLineOfSight(
 				archerContext.enemyPosition, archerContext.playerPosition, archerRayCanOccupy, 12.f);
 			ai::updateArcherVisibility(archerContext);
@@ -1326,6 +1397,7 @@ int main()
 		case ai::EnemyContext::Action::RangedAttack: archerActionName = "RangedAttack"; break;
 		case ai::EnemyContext::Action::Approach:     archerActionName = "Approach"; break;
 		case ai::EnemyContext::Action::Reposition:   archerActionName = "Reposition"; break;
+		case ai::EnemyContext::Action::Patrol:       archerActionName = "Patrol"; break;
 		default: break;
 		}
 		if (playerHealth.current > 0 && !enemyHealth[1].isDefeated())
@@ -1393,17 +1465,31 @@ int main()
 				playerHealth, arrowCanOccupy);
 		if (archerHits > 0)
 		{
-			for (int hit = 0; hit < archerHits; ++hit)
-				evaluationLogger.recordCombat(evaluationTimeSeconds, "Goblin Archer", "hit",
-					ai::archerDistance(archerContext), archerContext.hasLineOfSight);
 			std::cout << "Player hit by Goblin Archer: " << playerHealth.current
 				<< " HP remaining.\n";
 		}
-		for (const ai::ArcherProjectile& projectile : archerProjectiles)
+		for (ai::ArcherProjectile& projectile : archerProjectiles)
 		{
-			if (!projectile.active && !projectile.hitPlayer)
-				evaluationLogger.recordCombat(evaluationTimeSeconds, "Goblin Archer", "miss",
-					ai::archerDistance(archerContext), archerContext.hasLineOfSight);
+			if (!projectile.active && !projectile.outcomeReported)
+			{
+				if (projectile.hitPlayer)
+				{
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Goblin Archer",
+						"attack_hit", ai::archerDistance(archerContext),
+						archerContext.hasLineOfSight, std::string(enemyInstanceIds[1]),
+						"Player", "player", projectile.attackId);
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Goblin Archer",
+						"damage_applied", ai::archerDistance(archerContext),
+						archerContext.hasLineOfSight, std::string(enemyInstanceIds[1]),
+						"Player", "player", projectile.attackId, projectile.damageApplied);
+				}
+				else
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Goblin Archer",
+						"attack_miss", ai::archerDistance(archerContext),
+						archerContext.hasLineOfSight, std::string(enemyInstanceIds[1]),
+						"Player", "player", projectile.attackId);
+				projectile.outcomeReported = true;
+			}
 		}
 		archerProjectiles.erase(std::remove_if(archerProjectiles.begin(), archerProjectiles.end(),
 			[](const ai::ArcherProjectile& projectile) { return !projectile.active; }),
@@ -1424,13 +1510,15 @@ int main()
 				const sf::Vector2f aim = toPlayer / distance;
 				const sf::Vector2f bowOrigin = archerContext.enemyPosition +
 					sf::Vector2f{ 0.f, -48.f } + aim * 28.f;
-				const ai::ArcherProjectile projectile = ai::makeArcherProjectile(
+				ai::ArcherProjectile projectile = ai::makeArcherProjectile(
 					bowOrigin, archerContext.playerPosition);
 				if (projectile.active)
 				{
+					projectile.attackId = evaluationLogger.recordCombat(evaluationTimeSeconds,
+						"Goblin Archer", "attack_attempt", distance,
+						archerContext.hasLineOfSight, std::string(enemyInstanceIds[1]),
+						"Player", "player");
 					archerProjectiles.push_back(projectile);
-					evaluationLogger.recordCombat(evaluationTimeSeconds, "Goblin Archer",
-						"attack_attempt", distance, archerContext.hasLineOfSight);
 				}
 			}
 		}
@@ -1443,7 +1531,12 @@ int main()
 		// The stationary Ogre makes decisions using ground positions in world space.
 		if (!enemyHealth[2].isDefeated() &&
 			ai::activateOgrePhaseTwo(ogrePhaseState, ogreContext, enemyHealth[2].current))
+		{
+			evaluationLogger.recordCombat(evaluationTimeSeconds, "Dungeon Ogre",
+				"ogre_phase2_activated", ai::ogreDistance(ogreContext),
+				ogreContext.hasLineOfSight, std::string(enemyInstanceIds[2]));
 			std::cout << "Dungeon Ogre entered Phase 2; Summon is queued.\n";
+		}
 		ogreContext.playerPosition = playerGroundPosition;
 		ogreContext.hasLineOfSight = ai::hasClearLineOfSight(
 			ogreContext.enemyPosition, ogreContext.playerPosition, ogreRayCanOccupy, 12.f);
@@ -1502,7 +1595,8 @@ int main()
 			{
 				ogreSummonStartedThisFrame = true;
 				evaluationLogger.recordCombat(evaluationTimeSeconds, "Dungeon Ogre",
-					"summon_activated", ai::ogreDistance(ogreContext), ogreContext.hasLineOfSight);
+					"summon_activated", ai::ogreDistance(ogreContext),
+					ogreContext.hasLineOfSight, std::string(enemyInstanceIds[2]));
 				const sf::Vector2f knockback = ai::applyOgreSummonKnockback(
 					player.getPosition(), playerGroundPosition, ogreContext.enemyPosition,
 					canOccupy);
@@ -1512,7 +1606,7 @@ int main()
 					playerGroundPosition += knockback;
 					evaluationLogger.recordCombat(evaluationTimeSeconds, "Dungeon Ogre",
 						"player_knockback", ai::ogreDistance(ogreContext),
-						ogreContext.hasLineOfSight);
+						ogreContext.hasLineOfSight, std::string(enemyInstanceIds[2]), "Player", "player");
 				}
 				const ai::OgreSummonPositionSearch initialSearch = findSafeSummonPositions();
 				const std::array<sf::Vector2f, 3> initialPositions =
@@ -1522,15 +1616,35 @@ int main()
 				setCircleLayout(initialPositions);
 			}
 			const bool ogreHitWasApplied = ogreCombatState.hitApplied;
+			const int playerHealthBeforeOgre = playerHealth.current;
 			ogreAttackUpdate = ai::updateOgreCombat(
 				ogreCombatState, ogreContext, playerHealth, deltaTime);
 			if (ogreAttackUpdate.attackStarted)
-				evaluationLogger.recordCombat(evaluationTimeSeconds, "Dungeon Ogre",
-					"attack_attempt", ai::ogreDistance(ogreContext), ogreContext.hasLineOfSight);
+				ogreAttackId = evaluationLogger.recordCombat(evaluationTimeSeconds,
+					"Dungeon Ogre", "attack_attempt", ai::ogreDistance(ogreContext),
+					ogreContext.hasLineOfSight, std::string(enemyInstanceIds[2]),
+					"Player", "player");
 			if (!ogreHitWasApplied && ogreCombatState.hitApplied)
-				evaluationLogger.recordCombat(evaluationTimeSeconds, "Dungeon Ogre",
-					ogreAttackUpdate.damageApplied ? "hit" : "miss",
-					ai::ogreDistance(ogreContext), ogreContext.hasLineOfSight);
+			{
+				if (ogreAttackUpdate.damageApplied)
+				{
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Dungeon Ogre",
+						"attack_hit", ai::ogreDistance(ogreContext),
+						ogreContext.hasLineOfSight, std::string(enemyInstanceIds[2]),
+						"Player", "player", ogreAttackId);
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Dungeon Ogre",
+						"damage_applied", ai::ogreDistance(ogreContext),
+						ogreContext.hasLineOfSight, std::string(enemyInstanceIds[2]),
+						"Player", "player", ogreAttackId,
+						playerHealthBeforeOgre - playerHealth.current);
+				}
+				else
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Dungeon Ogre",
+						"attack_miss", ai::ogreDistance(ogreContext),
+						ogreContext.hasLineOfSight, std::string(enemyInstanceIds[2]),
+						"Player", "player", ogreAttackId);
+				ogreAttackId = 0;
+			}
 		}
 		else
 		{
@@ -1598,7 +1712,10 @@ int main()
 				ogreContext.summonAvailable = false;
 				evaluationLogger.recordCombat(evaluationTimeSeconds, "Dungeon Ogre",
 					"goblins_spawned", ai::ogreDistance(ogreContext),
-					ogreContext.hasLineOfSight);
+					ogreContext.hasLineOfSight, std::string(enemyInstanceIds[2]));
+				evaluationLogger.recordCombat(evaluationTimeSeconds, "Dungeon Ogre",
+					"summon_completed", ai::ogreDistance(ogreContext),
+					ogreContext.hasLineOfSight, std::string(enemyInstanceIds[2]));
 			}
 			else
 			{
@@ -1638,6 +1755,7 @@ int main()
 		case ai::EnemyContext::Action::HeavyAttack: ogreActionName = "HeavyAttack"; break;
 		case ai::EnemyContext::Action::Recovery:    ogreActionName = "Recovery"; break;
 		case ai::EnemyContext::Action::Summon:      ogreActionName = "Summon"; break;
+		case ai::EnemyContext::Action::Patrol:      ogreActionName = "Patrol"; break;
 		default: break;
 		}
 		if (playerHealth.current > 0 && !enemyHealth[2].isDefeated())
@@ -1649,9 +1767,10 @@ int main()
 		if (ogreContext.currentAction == ai::EnemyContext::Action::Recovery &&
 			previousOgreAction != ai::EnemyContext::Action::Recovery)
 			evaluationLogger.recordCombat(evaluationTimeSeconds, "Dungeon Ogre",
-				"recovery_started", ai::ogreDistance(ogreContext), ogreContext.hasLineOfSight);
+				"recovery_started", ai::ogreDistance(ogreContext), ogreContext.hasLineOfSight,
+				std::string(enemyInstanceIds[2]));
 		const bool ogrePathWasUnavailable = ogrePathState.pathFailed;
-		const sf::Vector2f ogreMovement = ai::followOgrePath(
+		sf::Vector2f ogreMovement = ai::followOgrePath(
 			ogreContext, ogrePathState, deltaTime, dungeon,
 			static_cast<float>(tileSize), ogreCellWalkable, ogreCanOccupy,
 			ai::ogreNavigationGroundOffset,
@@ -1773,23 +1892,38 @@ int main()
 					else
 						summonedFacingRows[i] = movement.y > 0.f ? 0 : 1;
 				}
+				const int playerHealthBeforeGoblin = playerHealth.current;
 				const auto attack = ai::updateSummonedMeleeAttack(
 					summonedMeleeAttacks[i],
 					context.currentAction == ai::EnemyContext::Action::Attack,
 					context, playerHealth, deltaTime, ogreRayCanOccupy);
 				if (attack.started)
-					evaluationLogger.recordCombat(evaluationTimeSeconds, role, "attack_attempt",
-						ai::summonedGoblinDistance(context), context.hasLineOfSight);
+					summonedMeleeAttackIds[i] = evaluationLogger.recordCombat(
+						evaluationTimeSeconds, role, "attack_attempt",
+						ai::summonedGoblinDistance(context), context.hasLineOfSight,
+						std::string(summonedGoblinInstanceIds[i]), "Player", "player");
 				if (attack.damageApplied)
 				{
-					evaluationLogger.recordCombat(evaluationTimeSeconds, role, "hit",
-						ai::summonedGoblinDistance(context), context.hasLineOfSight);
+					evaluationLogger.recordCombat(evaluationTimeSeconds, role, "attack_hit",
+						ai::summonedGoblinDistance(context), context.hasLineOfSight,
+						std::string(summonedGoblinInstanceIds[i]), "Player", "player",
+						summonedMeleeAttackIds[i]);
+					evaluationLogger.recordCombat(evaluationTimeSeconds, role, "damage_applied",
+						ai::summonedGoblinDistance(context), context.hasLineOfSight,
+						std::string(summonedGoblinInstanceIds[i]), "Player", "player",
+						summonedMeleeAttackIds[i], playerHealthBeforeGoblin - playerHealth.current);
+					summonedMeleeAttackIds[i] = 0;
 					std::cout << role << " hit the Player for "
 						<< ai::summonedMeleeGoblinDamage << " damage.\n";
 				}
 				if (attack.missed)
-					evaluationLogger.recordCombat(evaluationTimeSeconds, role, "miss",
-						ai::summonedGoblinDistance(context), context.hasLineOfSight);
+				{
+					evaluationLogger.recordCombat(evaluationTimeSeconds, role, "attack_miss",
+						ai::summonedGoblinDistance(context), context.hasLineOfSight,
+						std::string(summonedGoblinInstanceIds[i]), "Player", "player",
+						summonedMeleeAttackIds[i]);
+					summonedMeleeAttackIds[i] = 0;
+				}
 				if (context.currentAction == ai::EnemyContext::Action::Attack)
 				{
 					const sf::Vector2f towardPlayer = context.playerPosition - context.enemyPosition;
@@ -1861,10 +1995,17 @@ int main()
 						origin, aimPosition);
 					if (velocity.x != 0.f || velocity.y != 0.f)
 					{
-						summonedFireballs.push_back({ origin, velocity, 4.f, 0.f, true, false });
+						const std::uint64_t attackId = evaluationLogger.recordCombat(
+							evaluationTimeSeconds, role, "attack_attempt",
+							ai::summonedGoblinDistance(context), context.hasLineOfSight,
+							std::string(summonedGoblinInstanceIds[2]), "Player", "player");
+						summonedFireballs.push_back(
+							{ origin, velocity, 4.f, 0.f, true, false });
+						summonedFireballs.back().attackId = attackId;
 						evaluationLogger.recordCombat(evaluationTimeSeconds, role,
-							"attack_attempt", ai::summonedGoblinDistance(context),
-							context.hasLineOfSight);
+							"fireball_release", ai::summonedGoblinDistance(context),
+							context.hasLineOfSight, std::string(summonedGoblinInstanceIds[2]),
+							"Player", "player", attackId);
 					}
 				}
 				const bool hurt = summonedCasterHurtState.active;
@@ -1902,17 +2043,34 @@ int main()
 				deltaTime, playerGroundPosition, playerColliderWidth,
 				playerColliderHeight, playerHealth, fireballCanOccupy);
 			for (int hit = 0; hit < fireballHits; ++hit)
-			{
-				evaluationLogger.recordCombat(evaluationTimeSeconds,
-					"Goblin Caster", "hit");
 				std::cout << "Goblin Caster hit the Player for "
 					<< ai::summonedCasterDamage << " damage.\n";
-			}
-			for (const ai::SummonedFireball& fireball : summonedFireballs)
+			for (ai::SummonedFireball& fireball : summonedFireballs)
 			{
-				if (!fireball.active && !fireball.hitPlayer)
-					evaluationLogger.recordCombat(evaluationTimeSeconds,
-						"Goblin Caster", "miss");
+				if (fireball.active || fireball.outcomeReported)
+					continue;
+				if (fireball.hitPlayer)
+				{
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Goblin Caster",
+						"fireball_hit", 0.f, false,
+						std::string(summonedGoblinInstanceIds[2]), "Player", "player",
+						fireball.attackId);
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Goblin Caster",
+						"damage_applied", 0.f, false,
+						std::string(summonedGoblinInstanceIds[2]), "Player", "player",
+						fireball.attackId, fireball.damageApplied);
+				}
+				else if (fireball.blockedByWorld)
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Goblin Caster",
+						"fireball_blocked", 0.f, false,
+						std::string(summonedGoblinInstanceIds[2]), "WorldObstacle", {},
+						fireball.attackId);
+				else
+					evaluationLogger.recordCombat(evaluationTimeSeconds, "Goblin Caster",
+						"fireball_miss", 0.f, false,
+						std::string(summonedGoblinInstanceIds[2]), "Player", "player",
+						fireball.attackId);
+				fireball.outcomeReported = true;
 			}
 		}
 		summonedFireballs.erase(std::remove_if(summonedFireballs.begin(),
@@ -1992,6 +2150,25 @@ int main()
 				{ playerFrameSize, playerFrameSize }));
 		}
 		gameSession.update(playerHealth, enemyHealth, summonedGoblinHealth);
+		std::uint64_t enemiesDefeated = 0;
+		for (const ai::EnemyHealth& health : enemyHealth)
+			enemiesDefeated += health.isDefeated() ? 1 : 0;
+		if (summonedGoblinSprites.size() == summonedGoblinHealth.size())
+		{
+			for (const ai::EnemyHealth& health : summonedGoblinHealth)
+				enemiesDefeated += health.isDefeated() ? 1 : 0;
+		}
+		const std::uint64_t enemiesSpawned = enemyHealth.size() +
+			(summonedGoblinSprites.size() == summonedGoblinHealth.size()
+				? summonedGoblinSprites.size() : 0);
+		evaluationLogger.updateTrialState(evaluationTimeSeconds, playerHealth.current,
+			enemiesDefeated, enemiesSpawned);
+		if (gameSession.gameOver)
+			evaluationLogger.finalizeTrial(evaluationTimeSeconds,
+				evaluation::TrialOutcome::GameOver);
+		else if (gameSession.victory)
+			evaluationLogger.finalizeTrial(evaluationTimeSeconds,
+				evaluation::TrialOutcome::Victory);
 
 		const sf::Vector2f viewSize = camera.getSize();
 		sf::Vector2f cameraCenter = player.getPosition();

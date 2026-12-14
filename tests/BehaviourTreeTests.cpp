@@ -33,6 +33,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -2443,6 +2444,7 @@ namespace
                 csvPath = logger.outputPath();
                 expect(csvPath.extension() == ".csv" && !logger.sessionId().empty(),
                        "Evaluation log uses a unique session ID and CSV filename");
+                logger.beginTrial(0.0, 100, 3);
                 {
                     evaluation::EvaluationLogger secondSession(logsDirectory);
                     expect(secondSession.outputPath() != csvPath &&
@@ -2464,25 +2466,37 @@ namespace
                 expect(logger.recordAction(1.35, "Skeleton Guard", "Chase, \"evasive\"",
                            90.f, true),
                        "Evaluation event strings with commas and quotes are accepted for CSV escaping");
+                logger.recordAction(1.37, "Skeleton Guard", "Patrol", 390.f, false);
                 logger.recordDetection(1.1, "Skeleton Guard", true, 200.f, true);
                 logger.recordDetection(1.2, "Skeleton Guard", true, 199.f, true);
                 logger.recordDetection(1.4, "Skeleton Guard", false, 390.f, false);
                 logger.recordAStar(1.1, "Skeleton Guard", true, 25);
                 logger.recordAStar(1.2, "Skeleton Guard", false, 12);
                 logger.recordAction(1.3, "Goblin Archer", "Retreat", 150.f, true);
-                logger.recordCombat(1.3, "Skeleton Guard", "attack_attempt", 60.f, true);
-                logger.recordCombat(1.4, "Skeleton Guard", "hit", 58.f, true);
-                logger.recordCombat(1.5, "Skeleton Guard", "miss", 62.f, false);
+                const auto skeletonAttack = logger.recordCombat(1.3, "Skeleton Guard",
+                    "attack_attempt", 60.f, true, "skeleton_guard_1", "Player", "player");
+                logger.recordCombat(1.4, "Skeleton Guard", "attack_hit", 58.f, true,
+                    "skeleton_guard_1", "Player", "player", skeletonAttack);
+                logger.recordCombat(1.4, "Skeleton Guard", "damage_applied", 58.f, true,
+                    "skeleton_guard_1", "Player", "player", skeletonAttack, 10);
+                const auto skeletonMiss = logger.recordCombat(1.5, "Skeleton Guard",
+                    "attack_attempt", 62.f, false, "skeleton_guard_1", "Player", "player");
+                logger.recordCombat(1.6, "Skeleton Guard", "attack_miss", 62.f, false,
+                    "skeleton_guard_1", "Player", "player", skeletonMiss);
                 logger.recordCombat(1.5, "Dungeon Ogre", "recovery_started", 80.f, true);
                 const evaluation::EnemyMetrics& beforeRestart = logger.metrics("Skeleton Guard");
                 expect(beforeRestart.aStarCalls == 2 && beforeRestart.aStarSuccesses == 1 &&
-                       beforeRestart.aStarFailures == 1 && beforeRestart.attacks == 1 &&
+                       beforeRestart.aStarFailures == 1 && beforeRestart.attacks == 2 &&
                        beforeRestart.hits == 1 && beforeRestart.misses == 1 &&
                        beforeRestart.detectionsAcquired == 1 && beforeRestart.detectionsLost == 1,
                        "Evaluation counters distinguish path results, combat outcomes and detection");
                 expect(logger.metrics("Goblin Archer").retreats == 1 &&
                        logger.metrics("Dungeon Ogre").recoveries == 1,
                        "Evaluation summaries count Archer retreats and Ogre Recovery events");
+                expect(logger.metrics("Melee Goblin A").behaviourTreeTicks == 0 &&
+                       logger.metrics("Melee Goblin B").behaviourTreeTicks == 0 &&
+                       logger.metrics("Goblin Caster").behaviourTreeTicks == 0,
+                       "Evaluation logger pre-registers all summoned Goblin roles");
 
                 std::array<std::array<int, 2>, 1> pathGrid{};
                 bool measuredSearchCalled = false;
@@ -2501,7 +2515,7 @@ namespace
                 expect(measuredSearchCalled && measuredSearchSucceeded,
                        "Measured A* reports the result of a real path request");
 
-                logger.startNewTrial(2.0);
+                logger.startNewTrial(2.0, 100, 3);
                 expect(logger.trial() == 2 &&
                        logger.metrics("Skeleton Guard").behaviourTreeTicks == 0 &&
                        logger.metrics("Skeleton Guard").aStarCalls == 0,
@@ -2522,6 +2536,9 @@ namespace
                 return count;
             };
             const std::size_t firstRowEnd = csvText.find('\n');
+            const std::string csvHeader = csvText.substr(0, firstRowEnd);
+            const std::size_t headerColumns = static_cast<std::size_t>(
+                std::count(csvHeader.begin(), csvHeader.end(), ',')) + 1;
             const std::size_t secondRowEnd = csvText.find('\n', firstRowEnd + 1);
             const std::string firstEventRow = csvText.substr(firstRowEnd + 1,
                 secondRowEnd - firstRowEnd - 1);
@@ -2531,13 +2548,21 @@ namespace
                    csvText.find("astar_success") != std::string::npos &&
                    csvText.find("astar_failure") != std::string::npos &&
                    csvText.find("\"Chase, \"\"evasive\"\"\"") != std::string::npos &&
+                   csvText.find(",\"action_change\",\"Skeleton Guard\",\"Patrol\",") != std::string::npos &&
                    csvText.find("1.100") != std::string::npos &&
-                   firstEventColumns == 22,
-                   "CSV has 22 columns, seconds timestamps, path outcomes and escaped text fields");
-            expect(countText("action_change") == 4 &&
+                   headerColumns == 58 &&
+                   firstEventColumns == 58 &&
+                   csvText.find("trial_id,trial_start_time_s,trial_end_time_s,trial_duration_s,") != std::string::npos &&
+                   csvText.find("actor_id,target_type,target_id,attack_id,damage,player_attack_attempts,") != std::string::npos &&
+                   csvText.find("player_swing_success_rate,enemy_attack_hit_rate,enemy_damage_dealt,enemy_damage_received") != std::string::npos,
+                   "CSV has 58 columns, trial and combat fields, seconds timestamps, path outcomes and escaped text fields");
+            expect(countText("action_change") == 5 &&
                    countText("detection_acquired") == 1 && countText("detection_lost") == 1 &&
-                   countText("summary") == 6,
-                   "CSV contains transitions, detection edges and per-enemy trial summaries");
+                   countText(",\"summary\",") == 12 && countText("trial_summary") == 2 &&
+                   csvText.find("Melee Goblin A") != std::string::npos &&
+                   csvText.find("Melee Goblin B") != std::string::npos &&
+                   csvText.find("Goblin Caster") != std::string::npos,
+                   "CSV contains transitions, detection edges and summaries for all six enemy roles across two trials");
 
             const std::filesystem::path blocker = temporaryRoot / "not_a_directory";
             {
@@ -2556,6 +2581,246 @@ namespace
         }
         std::error_code cleanupError;
         std::filesystem::remove_all(temporaryRoot, cleanupError);
+    }
+
+    void testGameplayTrialSummaries()
+    {
+        const auto stamp = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+        const std::filesystem::path temporaryRoot = std::filesystem::temp_directory_path() /
+            ("DungeonEscapeTrialSummaryTests_" + std::to_string(stamp));
+        std::filesystem::path csvPath;
+        const auto readCsv = [&csvPath]()
+        {
+            std::ifstream input(csvPath);
+            return std::string(std::istreambuf_iterator<char>(input),
+                std::istreambuf_iterator<char>());
+        };
+        const auto countRows = [](const std::string& csv, const std::string& event)
+        {
+            std::size_t count = 0;
+            std::istringstream input(csv);
+            std::string row;
+            while (std::getline(input, row))
+                if (row.find(",\"" + event + "\",") != std::string::npos)
+                    ++count;
+            return count;
+        };
+        const auto splitColumns = [](const std::string& row)
+        {
+            std::vector<std::string> columns;
+            std::istringstream input(row);
+            std::string column;
+            while (std::getline(input, column, ','))
+                columns.push_back(column);
+            if (!row.empty() && row.back() == ',')
+                columns.emplace_back();
+            return columns;
+        };
+
+        try
+        {
+            {
+                evaluation::EvaluationLogger logger(temporaryRoot);
+                const std::filesystem::path actualCsvPath = logger.outputPath();
+                logger.beginTrial(0.0, 100, 3);
+                const auto playerSwing = logger.recordCombat(0.1, "Player",
+                    "player_attack_attempt", 0.f, false, "player");
+                logger.recordCombat(0.5, "Player", "player_attack_hit", 40.f, true,
+                    "player", "Skeleton Guard", "skeleton_guard_1", playerSwing);
+                logger.recordCombat(0.5, "Player", "damage_applied", 40.f, true,
+                    "player", "Skeleton Guard", "skeleton_guard_1", playerSwing, 15);
+                logger.recordCombat(0.5, "Player", "player_attack_hit", 50.f, true,
+                    "player", "Goblin Archer", "goblin_archer_1", playerSwing);
+                logger.recordCombat(0.5, "Player", "damage_applied", 50.f, true,
+                    "player", "Goblin Archer", "goblin_archer_1", playerSwing, 13);
+                expect(!logger.finishPlayerAttack(0.6, playerSwing),
+                    "A swing that hit multiple targets is successful once and is not also a miss");
+                const auto missedSwing = logger.recordCombat(0.7, "Player",
+                    "player_attack_attempt", 0.f, false, "player");
+                expect(logger.finishPlayerAttack(1.2, missedSwing),
+                    "A completed swing with no target hit records one Player miss");
+
+                const auto skeletonHit = logger.recordCombat(1.3, "Skeleton Guard",
+                    "attack_attempt", 60.f, true, "skeleton_guard_1", "Player", "player");
+                logger.recordCombat(1.4, "Skeleton Guard", "attack_hit", 58.f, true,
+                    "skeleton_guard_1", "Player", "player", skeletonHit);
+                logger.recordCombat(1.4, "Skeleton Guard", "damage_applied", 58.f, true,
+                    "skeleton_guard_1", "Player", "player", skeletonHit, 10);
+                const auto skeletonMiss = logger.recordCombat(1.5, "Skeleton Guard",
+                    "attack_attempt", 62.f, false, "skeleton_guard_1", "Player", "player");
+                logger.recordCombat(1.6, "Skeleton Guard", "attack_miss", 62.f, false,
+                    "skeleton_guard_1", "Player", "player", skeletonMiss);
+                logger.recordCombat(2.0, "Goblin Archer", "archer_teleport",
+                    200.f, false, "goblin_archer_1");
+                logger.recordCombat(2.1, "Dungeon Ogre", "ogre_phase2_activated",
+                    100.f, true, "dungeon_ogre_1");
+                logger.recordCombat(2.2, "Dungeon Ogre", "summon_activated",
+                    90.f, true, "dungeon_ogre_1");
+                logger.recordCombat(2.5, "Dungeon Ogre", "summon_completed",
+                    90.f, true, "dungeon_ogre_1");
+
+                const auto casterHit = logger.recordCombat(3.0, "Goblin Caster",
+                    "attack_attempt", 300.f, true, "goblin_caster_1", "Player", "player");
+                logger.recordCombat(3.0, "Goblin Caster", "fireball_release",
+                    300.f, true, "goblin_caster_1", "Player", "player", casterHit);
+                logger.recordCombat(3.5, "Goblin Caster", "fireball_hit", 0.f, false,
+                    "goblin_caster_1", "Player", "player", casterHit);
+                logger.recordCombat(3.5, "Goblin Caster", "damage_applied", 0.f, false,
+                    "goblin_caster_1", "Player", "player", casterHit, 6);
+                const auto casterBlock = logger.recordCombat(4.0, "Goblin Caster",
+                    "attack_attempt", 300.f, true, "goblin_caster_1", "Player", "player");
+                logger.recordCombat(4.0, "Goblin Caster", "fireball_release",
+                    300.f, true, "goblin_caster_1", "Player", "player", casterBlock);
+                logger.recordCombat(4.2, "Goblin Caster", "fireball_blocked", 0.f, false,
+                    "goblin_caster_1", "WorldObstacle", {}, casterBlock);
+                const auto casterMiss = logger.recordCombat(5.0, "Goblin Caster",
+                    "attack_attempt", 300.f, true, "goblin_caster_1", "Player", "player");
+                logger.recordCombat(5.0, "Goblin Caster", "fireball_release",
+                    300.f, true, "goblin_caster_1", "Player", "player", casterMiss);
+                logger.recordCombat(9.0, "Goblin Caster", "fireball_miss", 0.f, false,
+                    "goblin_caster_1", "Player", "player", casterMiss);
+
+                const auto& combat = logger.combatMetrics();
+                expect(combat.playerAttackAttempts == 2 &&
+                       combat.playerSuccessfulSwings == 1 &&
+                       combat.playerEnemyTargetsHit == 2 && combat.playerMissedSwings == 1 &&
+                       combat.playerDamageDealt == 28 && combat.playerDamageReceived == 16,
+                    "Player swing, multi-target hit, miss and damage counters match logged events");
+                expect(combat.enemyAttackAttempts == 5 && combat.enemyAttackHits == 2 &&
+                       combat.enemyAttackMisses == 3 && combat.enemyDamageDealt == 16,
+                    "Enemy attempt, hit, miss and applied-damage counters match event rows");
+                expect(combat.archerTeleportActivations == 1 &&
+                       combat.ogrePhaseTwoActivations == 1 && combat.ogreSummonActivations == 1 &&
+                       combat.ogreSummonCompletions == 1 && combat.casterFireballsReleased == 3 &&
+                       combat.casterFireballHits == 1 && combat.casterFireballBlocks == 1 &&
+                       combat.casterFireballMisses == 1,
+                    "Special AI event counters match teleport, Ogre summon and fireball outcomes");
+                logger.updateTrialState(12.5, 65, 1, 6);
+                expect(logger.finalizeTrial(12.5, evaluation::TrialOutcome::Victory),
+                    "Victory finalizes a gameplay trial");
+                expect(!logger.finalizeTrial(12.5, evaluation::TrialOutcome::GameOver),
+                    "A completed trial cannot be finalized a second time");
+                logger.startNewTrial(12.5, 100, 3);
+                expect(logger.trial() == 2 && logger.metrics("Skeleton Guard").behaviourTreeTicks == 0,
+                    "Restart increments the trial ID and clears per-enemy counters");
+                expect(logger.combatMetrics().playerAttackAttempts == 0 &&
+                       logger.combatMetrics().enemyAttackAttempts == 0 &&
+                       logger.combatMetrics().casterFireballsReleased == 0 &&
+                       logger.metrics("Skeleton Guard").damageDealt == 0,
+                    "Restart isolates combat, special-event and per-enemy damage counters");
+                logger.recordBehaviourTreeTick(1.0, "Skeleton Guard", 4);
+                logger.updateTrialState(3.25, 0, 2, 3);
+                expect(logger.finalizeTrial(3.25, evaluation::TrialOutcome::GameOver),
+                    "GameOver finalizes the restarted gameplay trial");
+                expect(!logger.finalizeTrial(3.25, evaluation::TrialOutcome::Interrupted),
+                    "GameOver remains the only final outcome after a repeated finalize call");
+                csvPath = actualCsvPath;
+            }
+
+            const std::string csv = readCsv();
+            std::vector<std::string> trialRows;
+            std::vector<std::string> playerHitRows;
+            std::vector<std::string> damageRows;
+            std::string skeletonSummaryRow;
+            std::istringstream rows(csv);
+            std::string row;
+            while (std::getline(rows, row))
+            {
+                if (row.find(",\"trial_summary\",") != std::string::npos)
+                    trialRows.push_back(row);
+                if (row.find(",\"player_attack_hit\",") != std::string::npos)
+                    playerHitRows.push_back(row);
+                if (row.find(",\"damage_applied\",") != std::string::npos)
+                    damageRows.push_back(row);
+                if (row.find(",\"summary\",\"Skeleton Guard\",") != std::string::npos)
+                {
+                    const auto fields = splitColumns(row);
+                    if (fields.size() > 2 && fields[2] == "1")
+                        skeletonSummaryRow = row;
+                }
+            }
+            expect(trialRows.size() == 2 && countRows(csv, "trial_summary") == 2,
+                "Restart and logger destruction produce exactly one summary per gameplay trial");
+            expect(csv.find(",\"Victory\",100,65,1,6") != std::string::npos &&
+                   csv.find(",\"GameOver\",100,0,2,3") != std::string::npos,
+                "Trial records preserve actual outcome, Player HP and enemy totals");
+            expect(playerHitRows.size() == 2 && damageRows.size() == 4,
+                "CSV contains separate target-hit and actual-damage rows for multi-target and enemy attacks");
+            if (playerHitRows.size() == 2)
+            {
+                const auto firstHit = splitColumns(playerHitRows[0]);
+                const auto secondHit = splitColumns(playerHitRows[1]);
+                expect(firstHit.size() == 58 && secondHit.size() == 58 &&
+                       firstHit[31] == "\"player\"" && secondHit[31] == "\"player\"" &&
+                       firstHit[34] == secondHit[34] &&
+                       firstHit[33] != secondHit[33],
+                    "CSV correlates multiple enemy targets to one Player attack ID");
+            }
+            if (damageRows.size() == 4)
+            {
+                const auto firstDamage = splitColumns(damageRows[0]);
+                const auto secondDamage = splitColumns(damageRows[1]);
+                expect(firstDamage[35] == "15" && secondDamage[35] == "13",
+                    "Damage rows report actual per-target health loss rather than attack power estimates");
+            }
+            if (!skeletonSummaryRow.empty())
+            {
+                const auto skeletonFields = splitColumns(skeletonSummaryRow);
+                expect(skeletonFields.size() == 58 && skeletonFields[15] == "2" &&
+                       skeletonFields[16] == "1" && skeletonFields[17] == "1" &&
+                       skeletonFields[55] == "0.50" && skeletonFields[56] == "10" &&
+                       skeletonFields[57] == "15",
+                    "Per-enemy hit rate and damage summaries agree with target and damage events");
+            }
+            else
+                expect(false, "CSV contains a Skeleton Guard per-enemy summary row");
+            if (trialRows.size() == 2)
+            {
+                const auto columns = [](const std::string& value)
+                {
+                    return static_cast<std::size_t>(std::count(value.begin(), value.end(), ',')) + 1;
+                };
+                expect(columns(trialRows[0]) == 58 && columns(trialRows[1]) == 58,
+                    "Trial summary rows align with the 58-column event CSV header");
+                expect(trialRows[0].find("_trial_1") != std::string::npos &&
+                       trialRows[1].find("_trial_2") != std::string::npos,
+                    "Restarted gameplay trials receive distinct session-scoped trial IDs");
+                expect(trialRows[0].find(",0.000,12.500,12.500,") != std::string::npos &&
+                       trialRows[1].find(",0.000,3.250,3.250,") != std::string::npos,
+                    "Trial timestamps and durations use each trial's simulation clock");
+                expect(trialRows[0].find(",2,1,2,1,28,16,5,2,3,16,1,1,1,1,3,1,1,1,0.5000,0.4000,,") !=
+                           std::string::npos,
+                    "Trial summary combat totals and defined hit rates agree with the event stream");
+                const auto restartedFields = splitColumns(trialRows[1]);
+                expect(restartedFields.size() == 58 && restartedFields[54].empty() &&
+                       restartedFields[55].empty() && restartedFields[56].empty() &&
+                       restartedFields[57].empty(),
+                    "Hit rates remain blank when a restarted trial has no attacks");
+            }
+        }
+        catch (const std::exception& exception)
+        {
+            expect(false, std::string("Gameplay trial summary test handled filesystem error: ") +
+                exception.what());
+        }
+        std::error_code cleanupError;
+        std::filesystem::remove_all(temporaryRoot, cleanupError);
+
+        const std::filesystem::path interruptedRoot(temporaryRoot.string() + "_interrupted");
+        std::filesystem::path interruptedCsv;
+        {
+            evaluation::EvaluationLogger logger(interruptedRoot);
+            interruptedCsv = logger.outputPath();
+            logger.beginTrial(0.0, 100, 3);
+            logger.updateTrialState(4.75, 82, 0, 3);
+        }
+        std::ifstream interruptedInput(interruptedCsv);
+        const std::string interruptedContents((std::istreambuf_iterator<char>(interruptedInput)),
+            std::istreambuf_iterator<char>());
+        expect(countRows(interruptedContents, "trial_summary") == 1 &&
+               interruptedContents.find(",\"Interrupted\",100,82,0,3") != std::string::npos,
+            "Closing an active gameplay session records one Interrupted trial with its latest state");
+        std::filesystem::remove_all(interruptedRoot, cleanupError);
     }
 }
 
@@ -2587,6 +2852,7 @@ int main()
     testPatrolBehaviour();
     testSummonedGoblinAI();
     testEvaluationLogger();
+    testGameplayTrialSummaries();
 
     std::cout << "\n" << (failures == 0 ? "All tests passed." : "Test failures: ")
               << (failures == 0 ? 0 : failures) << '\n';
