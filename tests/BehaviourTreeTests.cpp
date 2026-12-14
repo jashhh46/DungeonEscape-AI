@@ -34,6 +34,7 @@
 #include <iostream>
 #include <iterator>
 #include <sstream>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -2448,7 +2449,8 @@ namespace
                 {
                     evaluation::EvaluationLogger secondSession(logsDirectory);
                     expect(secondSession.outputPath() != csvPath &&
-                           secondSession.sessionId() != logger.sessionId(),
+                           secondSession.sessionId() != logger.sessionId() &&
+                           secondSession.trialId() != logger.trialId(),
                            "Separate game launches receive separate log files and session IDs");
                 }
 
@@ -2554,8 +2556,58 @@ namespace
                    firstEventColumns == 58 &&
                    csvText.find("trial_id,trial_start_time_s,trial_end_time_s,trial_duration_s,") != std::string::npos &&
                    csvText.find("actor_id,target_type,target_id,attack_id,damage,player_attack_attempts,") != std::string::npos &&
-                   csvText.find("player_swing_success_rate,enemy_attack_hit_rate,enemy_damage_dealt,enemy_damage_received") != std::string::npos,
+                   csvText.find("player_swing_success_rate,enemy_attack_hit_rate,per_enemy_damage_dealt,enemy_damage_received") != std::string::npos &&
+                   csvText.find("enemy_attack_misses,trial_total_enemy_damage_dealt,archer_teleport_activations") != std::string::npos,
                    "CSV has 58 columns, trial and combat fields, seconds timestamps, path outcomes and escaped text fields");
+            const auto parseCsvRow = [](const std::string& row)
+            {
+                std::vector<std::string> fields;
+                std::string field;
+                bool quoted = false;
+                for (std::size_t index = 0; index < row.size(); ++index)
+                {
+                    const char character = row[index];
+                    if (character == '"')
+                    {
+                        if (quoted && index + 1 < row.size() && row[index + 1] == '"')
+                        {
+                            field += '"';
+                            ++index;
+                        }
+                        else
+                            quoted = !quoted;
+                    }
+                    else if (character == ',' && !quoted)
+                    {
+                        fields.push_back(field);
+                        field.clear();
+                    }
+                    else
+                        field += character;
+                }
+                fields.push_back(field);
+                return fields;
+            };
+            std::istringstream csvRows(csvText);
+            std::string row;
+            std::getline(csvRows, row);
+            const auto headers = parseCsvRow(row);
+            const std::set<std::string> uniqueHeaders(headers.begin(), headers.end());
+            bool rowsHaveTrialIds = headers.size() == 58 && uniqueHeaders.size() == headers.size();
+            while (std::getline(csvRows, row))
+            {
+                const auto fields = parseCsvRow(row);
+                if (fields.size() != headers.size() || fields[2].empty())
+                {
+                    rowsHaveTrialIds = false;
+                    continue;
+                }
+                const std::string expectedTrialId = fields[1] + "_trial_" + fields[2];
+                if (fields[22] != expectedTrialId)
+                    rowsHaveTrialIds = false;
+            }
+            expect(rowsHaveTrialIds,
+                   "All event, per-enemy summary and trial summary rows have matching session-scoped trial IDs and unique headers");
             expect(countText("action_change") == 5 &&
                    countText("detection_acquired") == 1 && countText("detection_lost") == 1 &&
                    countText(",\"summary\",") == 12 && countText("trial_summary") == 2 &&

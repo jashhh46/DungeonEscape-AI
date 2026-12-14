@@ -31,7 +31,13 @@ ctest --test-dir build -C Debug --output-on-failure
 ## Gameplay evaluation CSV
 
 The game writes event, per-enemy summary, and per-trial summary rows to
-`evaluation/logs/`. `trial_id` identifies a run across the session, and `attack_id`
+`evaluation/logs/`. The 58-column gameplay CSV schema puts the session-scoped
+`trial_id` on every row type; the numeric `trial` column is retained for
+backward compatibility. A restart increments `trial` and creates a new ID in
+the same session. New-format files can be distinguished from historical files
+by the unique `trial_total_enemy_damage_dealt` and `per_enemy_damage_dealt`
+headers; historical files may contain two columns named `enemy_damage_dealt`.
+Existing historical CSVs are not rewritten. `attack_id`
 links the attempt, target outcomes, and applied damage for one attack. The
 `enemy` column contains the actor role; `actor_id`, `target_type`, and `target_id`
 identify the individual source and target. A Player swing can produce multiple
@@ -53,7 +59,10 @@ column in a per-enemy `summary` row uses that enemy's resolved outcomes. This
 excludes attempts that have not reached an outcome when a trial ends or an
 in-flight arrow is cleared. These rates are blank when their denominator is zero,
 so pandas reads them as missing values instead of zero. Per-enemy summary rows also
-include `enemy_damage_dealt` and `enemy_damage_received`. `player_missed_swings`
+include `per_enemy_damage_dealt` (damage dealt by that enemy role during the
+trial) and `enemy_damage_received` (damage received by that enemy role). The
+trial-wide `trial_total_enemy_damage_dealt` field reports total damage dealt by
+all enemies. `player_missed_swings`
 counts completed Player swings that hit no enemy. `enemy_attack_misses` includes
 ordinary misses and the Goblin Caster's blocked or missed fireballs. Caster outcome
 columns separately report releases, hits, world blocks, and misses.

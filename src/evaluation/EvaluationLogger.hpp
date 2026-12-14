@@ -409,11 +409,11 @@ namespace evaluation
                     "target_id,attack_id,damage,player_attack_attempts,player_successful_swings,"
                     "player_enemy_targets_hit,player_missed_swings,player_damage_dealt,"
                     "player_damage_received,enemy_attack_attempts,enemy_attack_hits,"
-                    "enemy_attack_misses,enemy_damage_dealt,archer_teleport_activations,"
+                    "enemy_attack_misses,trial_total_enemy_damage_dealt,archer_teleport_activations,"
                     "ogre_phase2_activations,ogre_summon_activations,ogre_summon_completions,"
                     "caster_fireballs_released,caster_fireball_hits,caster_fireball_blocks,"
                     "caster_fireball_misses,player_swing_success_rate,enemy_attack_hit_rate,"
-                    "enemy_damage_dealt,enemy_damage_received\n";
+                    "per_enemy_damage_dealt,enemy_damage_received\n";
             }
             catch (...)
             {
@@ -446,7 +446,10 @@ namespace evaluation
                 << csv(enemy) << ',' << csv(action) << ',' << std::setprecision(1)
                 << playerDistance << ',' << (lineOfSight ? 1 : 0) << ','
                 << durationMicroseconds;
-            for (int column = 0; column < 23; ++column)
+            for (int column = 0; column < 14; ++column)
+                output_ << ',';
+            output_ << csv(trialId());
+            for (int column = 0; column < 9; ++column)
                 output_ << ',';
             output_ << csv(actorId) << ',' << csv(targetType) << ',' << csv(targetId) << ','
                 << attackId << ',' << damage << ",,,,,,,,,,,,,,,,,,,,,,\n";
@@ -470,9 +473,9 @@ namespace evaluation
                     << values.aStarFailures << ',' << values.attacks << ',' << values.hits << ','
                     << values.misses << ',' << values.retreats << ',' << values.recoveries << ','
                     << values.detectionsAcquired << ',' << values.detectionsLost;
+                output_ << ',' << csv(trialId());
                 for (int column = 0; column < 33; ++column)
                     output_ << ',';
-                output_ << ',';
                 const std::uint64_t resolvedAttacks = values.hits + values.misses;
                 if (resolvedAttacks != 0)
                     output_ << static_cast<double>(values.hits) / resolvedAttacks;
