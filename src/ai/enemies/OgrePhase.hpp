@@ -23,6 +23,7 @@ namespace ai
             return false;
 
         state.phaseTwoActive = true;
+        context.patrolAllowed = false;
         context.moveSpeed = ogrePhaseTwoSpeed;
         return true;
     }
@@ -30,6 +31,7 @@ namespace ai
     inline void resetOgrePhase(OgrePhaseState& state, EnemyContext& context)
     {
         state = {};
+        context.patrolAllowed = true;
         context.moveSpeed = ogrePhaseOneSpeed;
         context.detectionRange = ogrePhaseOneDetectionRange;
     }

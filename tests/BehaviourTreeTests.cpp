@@ -21,6 +21,7 @@
 #include "ai/enemies/SkeletonCombat.hpp"
 #include "ai/enemies/SkeletonDecision.hpp"
 #include "ai/enemies/SkeletonPathfinding.hpp"
+#include "ai/enemies/Patrol.hpp"
 #include "ai/enemies/SummonedGoblinAI.hpp"
 
 #include <algorithm>
@@ -210,8 +211,8 @@ namespace
         context.playerPosition = { 500.f, 100.f };
         ai::updateSkeletonVisibility(context);
         tree.tick(context, 0.016f);
-        expect(context.currentAction == ai::EnemyContext::Action::Idle,
-               "Skeleton selects Idle outside detection range");
+        expect(context.currentAction == ai::EnemyContext::Action::Patrol,
+               "Skeleton selects Patrol outside detection range");
         expect(!context.playerVisible, "Skeleton does not see player outside detection range");
 
         context.playerPosition = { 161.f, 100.f };
@@ -261,8 +262,8 @@ namespace
             return context.currentAction;
         };
 
-        expect(selectAtDistance(601.f, true) == ai::EnemyContext::Action::Idle,
-               "Archer selects Idle beyond its 600-unit detection range");
+        expect(selectAtDistance(601.f, true) == ai::EnemyContext::Action::Patrol,
+               "Archer selects Patrol beyond its 600-unit detection range");
         expect(selectAtDistance(100.f, false) == ai::EnemyContext::Action::Retreat,
                "Archer prioritizes Retreat when the Player is closer than 180 units");
         expect(selectAtDistance(180.f, true) == ai::EnemyContext::Action::RangedAttack,
@@ -662,8 +663,8 @@ namespace
             return context.currentAction;
         };
 
-        expect(selectAt(451.f, true) == ai::EnemyContext::Action::Idle,
-               "Ogre selects Idle outside its 450-unit detection range");
+        expect(selectAt(451.f, true) == ai::EnemyContext::Action::Patrol,
+               "Ogre selects Patrol outside its 450-unit detection range in Phase 1");
         expect(selectAt(250.f, false) == ai::EnemyContext::Action::Chase,
                "Ogre selects Chase inside detection range even without line of sight");
         expect(selectAt(85.f, true) == ai::EnemyContext::Action::HeavyAttack &&
@@ -2058,6 +2059,142 @@ namespace
                "Skeleton clears its path and stops when Chase is no longer selected");
     }
 
+    void testPatrolBehaviour()
+    {
+        constexpr float tileSize = 32.f;
+        std::array<std::array<int, 6>, 6> grid{};
+        grid[0][1] = 1;
+        const auto walkable = [&grid](ai::GridCell cell)
+        {
+            return cell.column >= 0 && cell.column < 6 && cell.row >= 0 && cell.row < 6 &&
+                grid[cell.row][cell.column] == 0;
+        };
+        const auto canOccupy = [&grid, tileSize](const sf::Vector2f& position)
+        {
+            return ai::isFootprintClear(position, 6.f, 6.f, grid, tileSize,
+                [](int tile) { return tile == 0; });
+        };
+
+        ai::EnemyContext skeleton;
+        skeleton.enemyPosition = ai::gridCellWaypoint({ 0, 0 }, tileSize, 16.f);
+        skeleton.playerPosition = { 500.f, 500.f };
+        skeleton.moveSpeed = 40.f;
+        ai::BehaviourTree skeletonTree;
+        ai::buildSkeletonBehaviourTree(skeletonTree);
+        ai::updateSkeletonVisibility(skeleton);
+        skeletonTree.tick(skeleton, 0.1f);
+        expect(skeleton.currentAction == ai::EnemyContext::Action::Patrol,
+               "Skeleton selects Patrol when the Player is not detected");
+
+        ai::PatrolState patrol;
+        patrol.route = { { 2, 0 }, { 2, 2 } };
+        const sf::Vector2f before = skeleton.enemyPosition;
+        auto movement = ai::followPatrolRoute(skeleton, patrol, 0.1f, grid,
+            tileSize, walkable, canOccupy, 16.f);
+        expect(movement.y > 0.f && !patrol.path.empty() &&
+               ai::isPathValid(patrol.path, walkable),
+               "Patrol uses a valid A* route around a blocked tile");
+        expect(skeleton.enemyPosition != before,
+               "Patrol moves toward its A* waypoint using the collision callback");
+
+        const sf::Vector2f patrolPosition = skeleton.enemyPosition;
+        skeleton.playerPosition = skeleton.enemyPosition + sf::Vector2f{ 20.f, 0.f };
+        ai::updateSkeletonVisibility(skeleton);
+        skeletonTree.tick(skeleton, 0.1f);
+        expect(skeleton.currentAction == ai::EnemyContext::Action::Chase,
+               "Player detection immediately selects the higher priority Chase action");
+        movement = ai::followPatrolRoute(skeleton, patrol, 0.1f, grid,
+            tileSize, walkable, canOccupy, 16.f);
+        expect(movement == sf::Vector2f{ 0.f, 0.f } &&
+               skeleton.enemyPosition == patrolPosition,
+               "Patrol stops immediately while Chase is selected");
+        skeleton.playerPosition = { 500.f, 500.f };
+        ai::updateSkeletonVisibility(skeleton);
+        skeletonTree.tick(skeleton, 0.1f);
+        movement = ai::followPatrolRoute(skeleton, patrol, 0.1f, grid,
+            tileSize, walkable, canOccupy, 16.f);
+        expect(skeleton.currentAction == ai::EnemyContext::Action::Patrol &&
+               (movement.x != 0.f || movement.y != 0.f),
+               "Patrol resumes along its retained route after the Player leaves detection");
+
+        ai::EnemyContext archer;
+        archer.detectionRange = 100.f;
+        archer.enemyPosition = { 100.f, 100.f };
+        archer.playerPosition = { 500.f, 500.f };
+        ai::BehaviourTree archerTree;
+        ai::buildArcherBehaviourTree(archerTree);
+        ai::updateArcherVisibility(archer);
+        archerTree.tick(archer, 0.1f);
+        expect(archer.currentAction == ai::EnemyContext::Action::Patrol,
+               "Goblin Archer selects Patrol when the Player is not detected");
+
+        ai::EnemyContext ogre;
+        ogre.enemyPosition = { 100.f, 100.f };
+        ogre.playerPosition = { 500.f, 500.f };
+        ai::BehaviourTree ogreTree;
+        ai::buildOgreBehaviourTree(ogreTree);
+        ai::updateOgreVisibility(ogre);
+        ogreTree.tick(ogre, 0.1f);
+        expect(ogre.currentAction == ai::EnemyContext::Action::Patrol,
+               "Dungeon Ogre selects Patrol in Phase 1 without detecting the Player");
+        ai::EnemyContext slowOgre;
+        std::array<std::array<int, 6>, 6> clearGrid{};
+        const auto clearWalkable = [&clearGrid](ai::GridCell cell)
+        {
+            return cell.column >= 0 && cell.column < 6 && cell.row >= 0 && cell.row < 6 &&
+                clearGrid[cell.row][cell.column] == 0;
+        };
+        const auto clearCanOccupy = [&clearGrid, tileSize](const sf::Vector2f& position)
+        {
+            return ai::isFootprintClear(position, 6.f, 6.f, clearGrid, tileSize,
+                [](int tile) { return tile == 0; });
+        };
+        slowOgre.currentAction = ai::EnemyContext::Action::Patrol;
+        slowOgre.enemyPosition = ai::gridCellWaypoint({ 0, 0 }, tileSize, 16.f);
+        slowOgre.moveSpeed = 20.f;
+        ai::PatrolState ogreRoute;
+        ogreRoute.route = { { 1, 0 }, { 2, 0 } };
+        float previousX = slowOgre.enemyPosition.x;
+        bool steadyOgreMovement = true;
+        for (int step = 0; step < 19; ++step)
+        {
+            const sf::Vector2f moved = ai::followPatrolRoute(slowOgre, ogreRoute,
+                0.1f, clearGrid, tileSize, clearWalkable, clearCanOccupy, 16.f);
+            steadyOgreMovement = steadyOgreMovement && slowOgre.enemyPosition.x >= previousX &&
+                std::abs(slowOgre.enemyPosition.x - previousX) <= 2.001f &&
+                slowOgre.enemyPosition.y == 16.f && std::abs(moved.y) < 0.001f;
+            previousX = slowOgre.enemyPosition.x;
+        }
+        expect(steadyOgreMovement,
+               "Slow Ogre patrol moves without jitter or waypoint oscillation");
+        ai::EnemyContext waitingOgre;
+        waitingOgre.currentAction = ai::EnemyContext::Action::Patrol;
+        waitingOgre.enemyPosition = ai::gridCellWaypoint({ 1, 0 }, tileSize, 16.f);
+        ai::PatrolState waitingRoute;
+        waitingRoute.route = { { 1, 0 }, { 2, 0 } };
+        ai::followPatrolRoute(waitingOgre, waitingRoute, 0.1f, clearGrid,
+            tileSize, clearWalkable, clearCanOccupy, 16.f);
+        expect(waitingRoute.pausing &&
+               std::abs(waitingRoute.pauseRemaining - 0.4f) < 0.001f,
+               "Ogre waits for half a second at a patrol waypoint");
+        ai::OgrePhaseState phase;
+        ai::activateOgrePhaseTwo(phase, ogre, 59);
+        ai::updateOgreVisibility(ogre, phase.phaseTwoActive);
+        ogreTree.tick(ogre, 0.1f);
+        expect(!ogre.patrolAllowed && ogre.currentAction == ai::EnemyContext::Action::Chase,
+               "Ogre Phase 2 disables Patrol and keeps unlimited Player pursuit");
+
+        patrol.nextPoint = 1;
+        patrol.pausing = true;
+        patrol.pauseRemaining = 0.2f;
+        patrol = {};
+        patrol.route = { { 2, 0 }, { 2, 2 } };
+        expect(patrol.nextPoint == 0 && !patrol.pausing && patrol.pauseRemaining == 0.f,
+               "Restarting a trial clears patrol waypoint and pause state");
+        expect(ai::patrolPauseSeconds == 0.5f,
+               "Patrol waits for half a second at each waypoint");
+    }
+
     void testSummonedGoblinAI()
     {
         ai::BehaviourTree meleeTree;
@@ -2447,6 +2584,7 @@ int main()
     testCentralPassageNavigation();
     testSkeletonCombat();
     testSkeletonPathFollowing();
+    testPatrolBehaviour();
     testSummonedGoblinAI();
     testEvaluationLogger();
 

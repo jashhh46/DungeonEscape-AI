@@ -9,6 +9,7 @@
 #include "ai/navigation/GridCollision.hpp"
 #include "ai/enemies/SkeletonDecision.hpp"
 #include "ai/enemies/SkeletonPathfinding.hpp"
+#include "ai/enemies/Patrol.hpp"
 #include "ai/enemies/OgreDecision.hpp"
 #include "ai/enemies/OgrePathfinding.hpp"
 #include "ai/enemies/OgreCombat.hpp"
@@ -671,6 +672,7 @@ int main()
 	ai::BehaviourTree archerTree;
 	ai::buildArcherBehaviourTree(archerTree);
 	ai::ArcherPathState archerPathState;
+	ai::PatrolState archerPatrolState;
 	ai::ArcherAttackState archerAttackState;
 	ai::ArcherDesperationState archerDesperationState;
 	std::vector<ai::ArcherProjectile> archerProjectiles;
@@ -688,6 +690,7 @@ int main()
 	ai::BehaviourTree ogreTree;
 	ai::buildOgreBehaviourTree(ogreTree);
 	ai::OgrePathState ogrePathState;
+	ai::PatrolState ogrePatrolState;
 	ai::OgreCombatState ogreCombatState;
 	ai::OgrePhaseState ogrePhaseState;
 	ai::resetOgrePhase(ogrePhaseState, ogreContext);
@@ -828,6 +831,42 @@ int main()
 			static_cast<float>(tileSize), ai::ogreNavigationGroundOffset);
 		return ogreCanOccupy(ground);
 	};
+	const std::array<ai::GridCell, 3> skeletonPatrolPoints{{
+		{ 10, 7 }, { 11, 7 }, { 11, 6 }
+	}};
+	const std::array<ai::GridCell, 3> archerPatrolPoints{{
+		{ 22, 5 }, { 23, 5 }, { 22, 4 }
+	}};
+	const std::array<ai::GridCell, 3> ogrePatrolPoints{{
+		{ 19, 13 }, { 20, 13 }, { 20, 12 }
+	}};
+	const auto patrolRouteIsWalkable = [](const auto& route, const auto& isWalkableCell)
+	{
+		return std::all_of(route.begin(), route.end(), isWalkableCell);
+	};
+	const auto patrolRouteIsConnected = [&](const auto& route, const auto& cellWalkable)
+	{
+		for (std::size_t i = 0; i < route.size(); ++i)
+		{
+			const auto path = ai::findAStarPath(route[i], route[(i + 1) % route.size()],
+				dungeon, cellWalkable);
+			if (path.empty() || !ai::isPathValid(path, cellWalkable))
+				return false;
+		}
+		return true;
+	};
+	if (!patrolRouteIsWalkable(skeletonPatrolPoints, skeletonCellWalkable) ||
+		!patrolRouteIsWalkable(archerPatrolPoints, archerCellWalkable) ||
+		!patrolRouteIsWalkable(ogrePatrolPoints, ogreCellWalkable) ||
+		!patrolRouteIsConnected(skeletonPatrolPoints, skeletonCellWalkable) ||
+		!patrolRouteIsConnected(archerPatrolPoints, archerCellWalkable) ||
+		!patrolRouteIsConnected(ogrePatrolPoints, ogreCellWalkable))
+	{
+		std::cerr << "An enemy patrol point is blocked by the dungeon or a prop.\n";
+		return 1;
+	}
+	archerPatrolState.route.assign(archerPatrolPoints.begin(), archerPatrolPoints.end());
+	ogrePatrolState.route.assign(ogrePatrolPoints.begin(), ogrePatrolPoints.end());
 
 	sf::RectangleShape hudPanel({ 310.f, 92.f });
 	hudPanel.setPosition({ 16.f, 16.f });
@@ -867,6 +906,8 @@ int main()
 	float skeletonAnimationTime = 0.f;
 	int skeletonFacingRow = 0;
 	ai::SkeletonPathState skeletonPathState;
+	ai::PatrolState skeletonPatrolState;
+	skeletonPatrolState.route.assign(skeletonPatrolPoints.begin(), skeletonPatrolPoints.end());
 	float archerAnimationTime = 0.f;
 	int archerFacingRow = 0;
 	ai::OgreAnimationState ogreAnimationState;
@@ -905,6 +946,8 @@ int main()
 		ai::buildSkeletonBehaviourTree(skeletonTree);
 		skeletonAttack = {};
 		skeletonPathState = {};
+		skeletonPatrolState = {};
+		skeletonPatrolState.route.assign(skeletonPatrolPoints.begin(), skeletonPatrolPoints.end());
 		skeletonAnimationTime = 0.f;
 		skeletonFacingRow = 0;
 
@@ -916,6 +959,8 @@ int main()
 		archerContext.playerPosition = playerStartGround;
 		ai::buildArcherBehaviourTree(archerTree);
 		archerPathState = {};
+		archerPatrolState = {};
+		archerPatrolState.route.assign(archerPatrolPoints.begin(), archerPatrolPoints.end());
 		archerAttackState = {};
 		archerDesperationState = {};
 		archerProjectiles.clear();
@@ -930,6 +975,8 @@ int main()
 		ogreContext.playerPosition = playerStartGround;
 		ai::buildOgreBehaviourTree(ogreTree);
 		ogrePathState = {};
+		ogrePatrolState = {};
+		ogrePatrolState.route.assign(ogrePatrolPoints.begin(), ogrePatrolPoints.end());
 		ogreCombatState = {};
 		ogreAnimationState = {};
 		hasPreviousOgreFrame = false;
@@ -1133,6 +1180,8 @@ int main()
 				actionName = "Attack";
 			else if (skeletonContext.currentAction == ai::EnemyContext::Action::Chase)
 				actionName = "Chase";
+			else if (skeletonContext.currentAction == ai::EnemyContext::Action::Patrol)
+				actionName = "Patrol";
 			std::cout << "Skeleton Guard: " << actionName << '\n';
 		}
 		if (playerHealth.current > 0 && !enemyHealth[0].isDefeated())
@@ -1147,7 +1196,7 @@ int main()
 			skeletonContext.hasLineOfSight);
 
 		const bool pathWasUnavailable = skeletonPathState.pathFailed;
-		const sf::Vector2f skeletonMovement = ai::followSkeletonPath(
+		sf::Vector2f skeletonMovement = ai::followSkeletonPath(
 			skeletonContext, skeletonPathState, deltaTime, dungeon,
 			static_cast<float>(tileSize), skeletonCellWalkable, skeletonCanOccupy,
 			skeletonNavigationGroundOffset,
@@ -1156,6 +1205,15 @@ int main()
 				evaluationLogger.recordAStar(evaluationTimeSeconds, "Skeleton Guard",
 					success, durationMicroseconds);
 			});
+		if (skeletonContext.currentAction == ai::EnemyContext::Action::Patrol)
+			skeletonMovement = ai::followPatrolRoute(skeletonContext, skeletonPatrolState,
+				deltaTime, dungeon, static_cast<float>(tileSize), skeletonCellWalkable,
+				skeletonCanOccupy, skeletonNavigationGroundOffset,
+				[&](bool success, std::uint64_t durationMicroseconds)
+				{
+					evaluationLogger.recordAStar(evaluationTimeSeconds, "Skeleton Guard",
+						success, durationMicroseconds);
+				});
 		if (!pathWasUnavailable && skeletonPathState.pathFailed &&
 			skeletonContext.currentAction == ai::EnemyContext::Action::Chase)
 			std::cerr << "Skeleton Guard: no A* path to Player; holding position.\n";
@@ -1256,6 +1314,7 @@ int main()
 			case ai::EnemyContext::Action::RangedAttack: actionName = "Ranged Attack"; break;
 			case ai::EnemyContext::Action::Approach:     actionName = "Approach"; break;
 			case ai::EnemyContext::Action::Reposition:   actionName = "Reposition"; break;
+			case ai::EnemyContext::Action::Patrol:       actionName = "Patrol"; break;
 			default: break;
 			}
 			std::cout << "Goblin Archer: " << actionName << '\n';
@@ -1277,7 +1336,7 @@ int main()
 			archerContext.playerVisible, ai::archerDistance(archerContext),
 			archerContext.hasLineOfSight);
 		const bool archerPathWasUnavailable = archerPathState.pathFailed;
-		const sf::Vector2f archerMovement = ai::moveArcher(
+		sf::Vector2f archerMovement = ai::moveArcher(
 			archerContext, archerPathState, deltaTime, dungeon,
 			static_cast<float>(tileSize), archerCellWalkable, archerCanOccupy,
 			[&](const sf::Vector2f& from, const sf::Vector2f& to)
@@ -1289,6 +1348,15 @@ int main()
 				evaluationLogger.recordAStar(evaluationTimeSeconds, "Goblin Archer",
 					success, durationMicroseconds);
 			});
+		if (archerContext.currentAction == ai::EnemyContext::Action::Patrol)
+			archerMovement = ai::followPatrolRoute(archerContext, archerPatrolState,
+				deltaTime, dungeon, static_cast<float>(tileSize), archerCellWalkable,
+				archerCanOccupy, ai::archerNavigationGroundOffset,
+				[&](bool success, std::uint64_t durationMicroseconds)
+				{
+					evaluationLogger.recordAStar(evaluationTimeSeconds, "Goblin Archer",
+						success, durationMicroseconds);
+				});
 		if (!archerPathWasUnavailable && archerPathState.pathFailed &&
 			(archerContext.currentAction == ai::EnemyContext::Action::Retreat ||
 			 archerContext.currentAction == ai::EnemyContext::Action::Approach ||
@@ -1380,6 +1448,7 @@ int main()
 		ogreContext.hasLineOfSight = ai::hasClearLineOfSight(
 			ogreContext.enemyPosition, ogreContext.playerPosition, ogreRayCanOccupy, 12.f);
 		ai::updateOgreVisibility(ogreContext, ogrePhaseState.phaseTwoActive);
+		ogreContext.patrolAllowed = !ogrePhaseState.phaseTwoActive;
 		ogreContext.summonAvailable = ogrePhaseState.phaseTwoActive &&
 			!ogreSummonState.completed && !enemyHealth[2].isDefeated();
 		const auto findSafeSummonPositions = [&]
@@ -1557,6 +1626,7 @@ int main()
 			case ai::EnemyContext::Action::HeavyAttack: actionName = "HeavyAttack"; break;
 			case ai::EnemyContext::Action::Recovery:    actionName = "Recovery"; break;
 			case ai::EnemyContext::Action::Summon:      actionName = "Summon"; break;
+			case ai::EnemyContext::Action::Patrol:      actionName = "Patrol"; break;
 			default: break;
 			}
 			std::cout << "Dungeon Ogre: " << actionName << '\n';
@@ -1590,6 +1660,15 @@ int main()
 				evaluationLogger.recordAStar(evaluationTimeSeconds, "Dungeon Ogre",
 					success, durationMicroseconds);
 			});
+		if (ogreContext.currentAction == ai::EnemyContext::Action::Patrol)
+			ogreMovement = ai::followPatrolRoute(ogreContext, ogrePatrolState,
+				deltaTime, dungeon, static_cast<float>(tileSize), ogreCellWalkable,
+				ogreCanOccupy, ai::ogreNavigationGroundOffset,
+				[&](bool success, std::uint64_t durationMicroseconds)
+				{
+					evaluationLogger.recordAStar(evaluationTimeSeconds, "Dungeon Ogre",
+						success, durationMicroseconds);
+				});
 		if (!ogrePathWasUnavailable && ogrePathState.pathFailed &&
 			ogreContext.currentAction == ai::EnemyContext::Action::Chase)
 			std::cerr << "Dungeon Ogre: no A* path to Player; holding position.\n";

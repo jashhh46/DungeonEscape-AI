@@ -94,6 +94,22 @@ namespace ai
             }));
         root->addChild(std::move(chaseSequence));
 
+        auto patrolSequence = std::make_unique<Sequence>();
+        patrolSequence->addChild(std::make_unique<ConditionNode>(
+            [](EnemyContext& context)
+            {
+                return context.patrolAllowed && !context.playerVisible &&
+                    !context.attackCycleActive && !context.summonAvailable;
+            }));
+        patrolSequence->addChild(std::make_unique<ActionNode>(
+            [](EnemyContext& context, float)
+            {
+                context.currentAction = EnemyContext::Action::Patrol;
+                context.moveDirection = { 0.f, 0.f };
+                return NodeStatus::Success;
+            }));
+        root->addChild(std::move(patrolSequence));
+
         root->addChild(std::make_unique<ActionNode>(
             [](EnemyContext& context, float)
             {

@@ -24,6 +24,7 @@ namespace ai
         bool hasLineOfSight = false;
         bool attackCycleActive = false;
         bool summonAvailable = false;
+        bool patrolAllowed = true;
 
         // Movement requested by the Behaviour Tree
         sf::Vector2f moveDirection{0.f, 0.f};
